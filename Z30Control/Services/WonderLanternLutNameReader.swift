@@ -30,6 +30,8 @@ public struct LutSlotNameResult {
     public var state: LutSlotReadState
     public var name: String?
     public var detail: String
+    public var responseCode: UInt16? = nil
+    public var payloadBytes: Int = 0
 }
 
 public final class WonderLanternLutNameReader: ObservableObject {
@@ -79,6 +81,7 @@ public final class WonderLanternLutNameReader: ObservableObject {
         }
         isReading = true
         progressText = "正在读取槽位名字 0/16…"
+        UsbCameraManager.shared.pauseLiveViewFetching()
         var results: [LutSlotNameResult] = []
 
         func step(_ slot: Int) {
@@ -86,6 +89,7 @@ public final class WonderLanternLutNameReader: ObservableObject {
                 DispatchQueue.main.async {
                     self.isReading = false
                     self.progressText = ""
+                    UsbCameraManager.shared.resumeLiveViewFetching()
                     completion(results)
                 }
                 return
@@ -93,24 +97,20 @@ public final class WonderLanternLutNameReader: ObservableObject {
             DispatchQueue.main.async {
                 self.progressText = "正在读取槽位名字 \(slot - 1)/16…"
             }
-            UsbCameraManager.shared.sendRawPTPCommand(
-                opCode: Self.readFileOpCode,
-                params: [Self.readId(forSlot: slot), 0, Self.headerBytes],
-                outData: nil
-            ) { payload, code, _, diag in
+            sendRead(slot: slot, attempt: 0) { payload, code, diag in
                 let result: LutSlotNameResult
                 if code == 0x2001, let payload = payload, let name = Self.parseName(header: payload) {
-                    result = LutSlotNameResult(index: slot, state: .named, name: name, detail: diag)
+                    result = LutSlotNameResult(index: slot, state: .named, name: name, detail: diag, responseCode: code, payloadBytes: payload?.count ?? 0)
                 } else if code == 0x201D {
                     result = LutSlotNameResult(index: slot, state: .needsPatch, name: nil,
-                                               detail: "旧 WL.PATCH 没有槽位读取目标，需更新 ptp2 补丁")
+                                               detail: "旧 WL.PATCH 没有槽位读取目标，需更新 ptp2 补丁", responseCode: code, payloadBytes: payload?.count ?? 0)
                 } else if code == 0x2002 {
-                    result = LutSlotNameResult(index: slot, state: .empty, name: nil, detail: diag)
+                    result = LutSlotNameResult(index: slot, state: .empty, name: nil, detail: diag, responseCode: code, payloadBytes: payload?.count ?? 0)
                 } else if code == 0x2001 {
                     result = LutSlotNameResult(index: slot, state: .failed, name: nil,
-                                               detail: "文件头解析失败（\(payload?.count ?? 0) 字节）")
+                                               detail: "文件头解析失败（\(payload?.count ?? 0) 字节）", responseCode: code, payloadBytes: payload?.count ?? 0)
                 } else {
-                    result = LutSlotNameResult(index: slot, state: .failed, name: nil, detail: diag)
+                    result = LutSlotNameResult(index: slot, state: .failed, name: nil, detail: diag, responseCode: code, payloadBytes: payload?.count ?? 0)
                 }
                 results.append(result)
                 // 旧补丁：第一个槽就 0x201D，后面不用再逐个问。
@@ -126,5 +126,55 @@ public final class WonderLanternLutNameReader: ObservableObject {
             }
         }
         step(1)
+    }
+
+    /// 单槽读取：DeviceBusy(0x2019) 隔 0.6s 重试一次；8 秒无回调按超时失败，
+    /// 绝不让整轮读取静默挂死（迟到回调直接丢弃）。
+    private func sendRead(slot: Int, attempt: Int,
+                          done: @escaping (Data?, UInt16?, String) -> Void) {
+        var finished = false
+        let lock = NSLock()
+        func finish(_ payload: Data?, _ code: UInt16?, _ diag: String) {
+            lock.lock(); let first = !finished; finished = true; lock.unlock()
+            guard first else { return }
+            if code == 0x2019 && attempt == 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                    self?.sendRead(slot: slot, attempt: 1, done: done)
+                }
+                return
+            }
+            done(payload, code, diag)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+            finish(nil, nil, "0x9FF6 超时（8 秒无响应）")
+        }
+        UsbCameraManager.shared.sendRawPTPCommand(
+            opCode: Self.readFileOpCode,
+            params: [Self.readId(forSlot: slot), 0, Self.headerBytes],
+            outData: nil
+        ) { payload, code, _, diag in
+            finish(payload, code, diag)
+        }
+    }
+
+    /// 一行汇总：成功 x/16，首个错误码。
+    public static func summary(_ results: [LutSlotNameResult]) -> String {
+        let ok = results.filter { $0.state == .named }.count
+        var text = "槽位名字读取完成：成功 \(ok)/16"
+        if let bad = results.first(where: { $0.state == .failed || $0.state == .needsPatch }) {
+            let codeText = bad.responseCode.map { String(format: "0x%04X", $0) } ?? "无响应码"
+            text += "，首个失败 LUT\(String(format: "%02d", bad.index))（\(codeText)）"
+        }
+        return text
+    }
+
+    /// 可复制详情：每槽响应码/字节数/名字或错误。
+    public static func report(_ results: [LutSlotNameResult]) -> String {
+        var lines = [summary(results)]
+        for r in results {
+            let codeText = r.responseCode.map { String(format: "0x%04X", $0) } ?? "无"
+            lines.append("LUT\(String(format: "%02d", r.index)) readId=\(readId(forSlot: r.index)) 响应=\(codeText) 字节=\(r.payloadBytes) 状态=\(r.state.rawValue) \(r.name ?? r.detail)")
+        }
+        return lines.joined(separator: "\n")
     }
 }

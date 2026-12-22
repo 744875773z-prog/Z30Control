@@ -182,6 +182,11 @@ public struct LutCenterView: View {
     @State private var copiedWriteReport = false
     @State private var namesLive = false
     @State private var autoNamesArmed = true
+    @State private var pendingNamesRead = false
+    @State private var namesSummary = ""
+    @State private var namesReport = ""
+    @State private var showNamesDetail = false
+    @State private var copiedNamesReport = false
 
     private let photoPresets = [
         "富士 NC 经典负片", "富士 CC 经典正片", "富士 NN 怀旧负片", "富士 REALA ACE",
@@ -225,6 +230,7 @@ public struct LutCenterView: View {
             .sheet(isPresented: $showPictCtrl) { PictCtrlView() }
             .sheet(isPresented: $showProbeDetail) { probeDetailSheet }
             .sheet(isPresented: $showWriteDetail) { writeDetailSheet }
+            .sheet(isPresented: $showNamesDetail) { namesDetailSheet }
             .actionSheet(isPresented: $showWriteConfirm) {
                 ActionSheet(
                     title: Text("写入测试（可逆）"),
@@ -296,7 +302,16 @@ public struct LutCenterView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Text("读取槽位名字走 ptp-xfer 只读文件头（需 ptp2 补丁）；深探针/写入测试见下")
                         .font(.system(size: 11)).foregroundColor(NikonTheme.textTertiary)
+                    if !namesSummary.isEmpty {
+                        Text(namesSummary)
+                            .font(.system(size: 12, weight: .bold)).foregroundColor(NikonTheme.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     HStack(spacing: 14) {
+                        if !namesReport.isEmpty {
+                            Button("读名字详情") { showNamesDetail = true }
+                                .font(.system(size: 12, weight: .bold)).foregroundColor(NikonTheme.readyGreen)
+                        }
                         if !probeReport.isEmpty {
                             Button("探针详情") { showProbeDetail = true }
                                 .font(.system(size: 12, weight: .bold)).foregroundColor(NikonTheme.accentBlue)
@@ -318,9 +333,9 @@ public struct LutCenterView: View {
             Button(nameReader.isReading ? "读取名字中…" : "读取槽位名字") { runReadNames() }
                 .font(.system(size: 14, weight: .bold)).foregroundColor(.white)
                 .frame(maxWidth: .infinity).frame(height: 40)
-                .background(usb.isUsbConnected && !nameReader.isReading && !probeRunning && !writeRunning ? NikonTheme.readyGreen : NikonTheme.textTertiary)
+                .background(usb.isUsbConnected && !nameReader.isReading ? NikonTheme.readyGreen : NikonTheme.textTertiary)
                 .cornerRadius(11)
-                .disabled(!usb.isUsbConnected || nameReader.isReading || probeRunning || writeRunning)
+                .disabled(!usb.isUsbConnected || nameReader.isReading)
             Button(writeRunning ? "写入测试进行中…" : "写入测试（可逆）") { showWriteConfirm = true }
                 .font(.system(size: 14, weight: .bold))
                 .foregroundColor(usb.isUsbConnected && !writeRunning && !probeRunning ? .orange : NikonTheme.textTertiary)
@@ -357,6 +372,30 @@ public struct LutCenterView: View {
             .padding(18)
             .background(NikonTheme.bgPure.ignoresSafeArea())
             .navigationTitle("探针详情")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+
+    /// 读名字详情：纯文本报告，可复制。
+    private var namesDetailSheet: some View {
+        NavigationView {
+            VStack(alignment: .leading, spacing: 12) {
+                TextEditor(text: .constant(namesReport.isEmpty ? "还没有读名字报告。USB 连上相机后点「读取槽位名字」。" : namesReport))
+                    .font(.system(size: 12, design: .monospaced))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Button(copiedNamesReport ? "已复制" : "复制读名字报告") {
+                    UIPasteboard.general.string = namesReport
+                    copiedNamesReport = true
+                }
+                .font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+                .frame(maxWidth: .infinity).frame(height: 46)
+                .background(NikonTheme.readyGreen).cornerRadius(12)
+                .disabled(namesReport.isEmpty)
+            }
+            .padding(18)
+            .background(NikonTheme.bgPure.ignoresSafeArea())
+            .navigationTitle("读名字详情")
             .navigationBarTitleDisplayMode(.inline)
         }
     }
@@ -402,7 +441,7 @@ public struct LutCenterView: View {
     }
 
     private func autoProbeIfConnected() {
-        guard autoProbeArmed, isCameraConnected, !probeRunning else { return }
+        guard autoProbeArmed, isCameraConnected, !probeRunning, !nameReader.isReading else { return }
         autoProbeArmed = false
         runProbe()
     }
@@ -541,16 +580,32 @@ public struct LutCenterView: View {
 
     private func autoReadNamesIfConnected() {
         guard autoNamesArmed, usb.isUsbConnected, !nameReader.isReading else { return }
+        // v1.0.49：探针/写入测试在跑时排队等它结束，绝不静默吞掉自动读取
+        // （v1.0.48 就是探针先跑、autoNamesArmed 已清、runReadNames 直接 return）。
         autoNamesArmed = false
         runReadNames()
     }
 
     private func runReadNames() {
-        guard usb.isUsbConnected, !nameReader.isReading, !probeRunning, !writeRunning else { return }
+        guard usb.isUsbConnected else {
+            namesSummary = "没连 USB，先用线连上相机再读槽位名字。"
+            return
+        }
+        guard !nameReader.isReading else { return }
+        if probeRunning || writeRunning {
+            pendingNamesRead = true
+            namesSummary = "正在读取相机 LUT，读完自动接着读槽位名字…"
+            return
+        }
+        pendingNamesRead = false
         probeError = nil
+        namesSummary = "正在读取槽位名字…"
+        copiedNamesReport = false
         nameReader.readAllSlotNames { results in
             store.applySlotNames(results)
             namesLive = true
+            namesSummary = WonderLanternLutNameReader.summary(results)
+            namesReport = WonderLanternLutNameReader.report(results)
             autoProbeIfConnected()
             if results.first?.state == .needsPatch {
                 message = "相机回 0x201D：卡上还是旧 WL.PATCH，没有槽位读取目标。请把桌面 WonderLantern-Z30-v0.8.2-ptp2 里的 Z30/WL.PATCH 拷到卡上，重启相机后再读。"
@@ -582,6 +637,7 @@ public struct LutCenterView: View {
                     copiedReport = false
                     scanIsLive = true
                 }
+                if pendingNamesRead { runReadNames() }
             }
         }
     }
