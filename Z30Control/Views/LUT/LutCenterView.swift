@@ -11,12 +11,24 @@ public struct LutSlotRecord: Codable, Identifiable {
     public var fileSize: Int64?
 }
 
+/// 上次从相机只读扫描到的 LUT 槽位（与本机导入记录分开存，互不覆盖）。
+public struct LutCameraScan: Codable {
+    public var photoFiles: [String: String] = [:]   // "1"..."16" -> LUT01.YF4
+    public var cloudFiles: [String: String] = [:]   // "1"..."16" -> B01.YF4
+    public var objectCount: Int = 0
+    public var transport: String = ""
+    public var scannedAt: Date = Date()
+    /// PTP 有没有露出任何 .YF4；没露时槽位是“未知”，不能报空槽位。
+    public var ptpVisible: Bool { !photoFiles.isEmpty || !cloudFiles.isEmpty }
+}
+
 public final class LutLibraryStore: ObservableObject {
     public static let shared = LutLibraryStore()
     @Published public var photoSlots: [LutSlotRecord] = []
     @Published public var cloudSlots: [LutSlotRecord] = []
+    @Published public var lastCameraScan: LutCameraScan?
 
-    private init() { load() }
+    private init() { load(); loadCameraScan() }
 
     private var documents: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -27,6 +39,38 @@ public final class LutLibraryStore: ObservableObject {
         return dir
     }
     private var storeURL: URL { libraryDir.appendingPathComponent("slots.json") }
+    private var scanURL: URL { libraryDir.appendingPathComponent("camera-scan.json") }
+
+    private func loadCameraScan() {
+        guard let data = try? Data(contentsOf: scanURL) else { return }
+        lastCameraScan = try? JSONDecoder().decode(LutCameraScan.self, from: data)
+    }
+
+    /// 把一次探针结果解析成相机槽位状态并持久化。只认 LUT01–16 / LUT1–9 与 B01–16 / B1–9，
+    /// 不认 C1–9，避免和机身滤镜槽位混淆。本机导入记录不在这里动。
+    public func applyCameraScan(_ result: LutProbeResult) {
+        var scan = LutCameraScan(objectCount: result.objectCount, transport: result.transport, scannedAt: Date())
+        for name in result.filenames {
+            let base = (name as NSString).lastPathComponent.uppercased()
+            if let index = Self.slotIndex(base, prefix: "LUT") {
+                scan.photoFiles[String(index)] = base
+            } else if let index = Self.slotIndex(base, prefix: "B") {
+                scan.cloudFiles[String(index)] = base
+            }
+        }
+        lastCameraScan = scan
+        if let data = try? JSONEncoder().encode(scan) { try? data.write(to: scanURL) }
+    }
+
+    private static func slotIndex(_ base: String, prefix: String) -> Int? {
+        guard base.hasPrefix(prefix), base.hasSuffix(".YF4") else { return nil }
+        let digits = String(base.dropFirst(prefix.count).dropLast(4))
+        guard !digits.isEmpty, digits.count <= 2, digits.allSatisfy({ $0.isNumber }),
+              let value = Int(digits), (1...16).contains(value) else { return nil }
+        // LUT01 与 LUT1 都认；LUT001 这种三位不认。
+        if digits.count == 2 && digits.hasPrefix("0") && value > 9 { return nil }
+        return value
+    }
 
     private func defaults(kind: String) -> [LutSlotRecord] {
         (1...16).map { LutSlotRecord(kind: kind, index: $0, name: "", fileName: nil, fileSize: nil) }
@@ -84,7 +128,12 @@ private struct CloudRecipe: Identifiable {
 
 public struct LutCenterView: View {
     @ObservedObject var store = LutLibraryStore.shared
+    @ObservedObject var connection = CameraConnectionService.shared
+    @ObservedObject var usb = UsbCameraManager.shared
     @State private var segment = 0
+    @State private var scanIsLive = false
+    @State private var probeError: String?
+    @State private var autoProbeArmed = true
     @State private var selectedSlot: LutSlotRecord?
     @State private var showPictCtrl = false
     @State private var probeRunning = false
@@ -119,6 +168,9 @@ public struct LutCenterView: View {
                 .pickerStyle(SegmentedPickerStyle())
                 .padding(.horizontal, 18).padding(.top, 10)
 
+                cameraStatusCard
+                    .padding(.horizontal, 18)
+
                 if segment == 0 {
                     slotGrid(kind: "photo", slots: store.photoSlots)
                 } else if segment == 1 {
@@ -142,15 +194,83 @@ public struct LutCenterView: View {
             .alert(item: Binding(get: { message.map { LutMessage(text: $0) } }, set: { _ in message = nil })) { item in
                 Alert(title: Text("LUT"), message: Text(item.text), dismissButton: .default(Text("知道了")))
             }
+            .onAppear {
+                scanIsLive = false
+                autoProbeArmed = true
+                autoProbeIfConnected()
+            }
+            .onDisappear { autoProbeArmed = true }
+            .onReceive(connection.$isConnected) { connected in
+                if connected { autoProbeIfConnected() } else { autoProbeArmed = true; scanIsLive = false }
+            }
+            .onReceive(usb.$isUsbConnected) { connected in
+                if connected { autoProbeIfConnected() } else { autoProbeArmed = true; scanIsLive = false }
+            }
         }
+    }
+
+    private var isCameraConnected: Bool { usb.isUsbConnected || connection.isConnected }
+    private var transportLabel: String { usb.isUsbConnected ? "USB" : "Wi-Fi" }
+
+    private var statusTitle: String {
+        if probeRunning { return "正在读取相机 LUT…" }
+        if let probeError = probeError { return "读取失败：\(probeError)" }
+        if isCameraConnected {
+            if scanIsLive, let scan = store.lastCameraScan {
+                if scan.ptpVisible {
+                    return "读取完成：照片 \(scan.photoFiles.count)/16，云创 \(scan.cloudFiles.count)/16"
+                }
+                return "已连接 \(transportLabel)，但 PTP 没露 Z30/LUT 文件（只看到 \(scan.objectCount) 个照片对象）"
+            }
+            return "已连接 \(transportLabel)，点右边读取相机 LUT"
+        }
+        if let scan = store.lastCameraScan {
+            return "未连接相机，显示的是本机记录（上次读取 \(Self.timeText(scan.scannedAt))：照片 \(scan.photoFiles.count)/16，云创 \(scan.cloudFiles.count)/16）"
+        }
+        return "未连接相机，显示的是本机记录"
+    }
+
+    private static func timeText(_ date: Date) -> String {
+        let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"; return f.string(from: date)
+    }
+
+    /// 首屏状态卡：连接状态 + 读取按钮，不用滚到 16 个槽位下面才找得到。
+    private var cameraStatusCard: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: isCameraConnected ? "camera.fill" : "camera")
+                .foregroundColor(isCameraConnected ? NikonTheme.readyGreen : NikonTheme.textTertiary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(statusTitle)
+                    .font(.system(size: 13, weight: .bold)).foregroundColor(NikonTheme.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("只读枚举，不上传、不删除")
+                    .font(.system(size: 11)).foregroundColor(NikonTheme.textTertiary)
+            }
+            Spacer(minLength: 6)
+            Button(probeRunning ? "读取中…" : "读取相机 LUT") { runProbe() }
+                .font(.system(size: 14, weight: .bold)).foregroundColor(.white)
+                .padding(.horizontal, 14).frame(height: 40)
+                .background(probeRunning ? NikonTheme.textTertiary : NikonTheme.accentBlue)
+                .cornerRadius(11)
+                .disabled(probeRunning)
+        }
+        .padding(12)
+        .background(NikonTheme.surfaceCard).cornerRadius(14)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(NikonTheme.borderDim, lineWidth: 1))
+    }
+
+    private func autoProbeIfConnected() {
+        guard autoProbeArmed, isCameraConnected, !probeRunning else { return }
+        autoProbeArmed = false
+        runProbe()
     }
 
     private func slotGrid(kind: String, slots: [LutSlotRecord]) -> some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
                 Text(kind == "photo"
-                     ? "WonderLantern 照片 LUT，16 个槽位。点槽位导入 .cube / .YF4 并记名字；直连上传待探针验证。"
-                     : "尼康云创色彩，16 个槽位。点槽位导入 .NP3 / .YF4，或去下载库一键装；直连上传待探针验证。")
+                     ? "WonderLantern 照片 LUT，16 个槽位。点槽位导入 .cube / .YF4 并记名字；相机里已有的会标「相机已有」。"
+                     : "尼康云创色彩，16 个槽位。点槽位导入 .NP3 / .YF4，或去下载库一键装；相机里已有的会标「相机已有」。")
                     .font(.system(size: 13)).foregroundColor(NikonTheme.textSecondary)
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                     ForEach(slots) { slot in
@@ -160,13 +280,13 @@ public struct LutCenterView: View {
                                     Text(kind == "photo" ? String(format: "LUT %02d", slot.index) : String(format: "B%02d", slot.index))
                                         .font(.system(size: 13, weight: .black, design: .monospaced))
                                     Spacer()
-                                    Image(systemName: slot.fileName == nil ? "plus.circle" : "checkmark.circle.fill")
-                                        .foregroundColor(slot.fileName == nil ? NikonTheme.textTertiary : NikonTheme.readyGreen)
+                                    Image(systemName: slotIcon(kind: kind, slot: slot))
+                                        .foregroundColor(slotIconColor(kind: kind, slot: slot))
                                 }
-                                Text(slot.name.isEmpty ? "空槽位" : slot.name)
+                                Text(slotTitle(kind: kind, slot: slot))
                                     .font(.system(size: 14, weight: .bold)).foregroundColor(NikonTheme.textPrimary)
                                     .lineLimit(1)
-                                Text(slot.fileName == nil ? "点这里导入" : "\(slot.fileName ?? "") · \(formatBytes(slot.fileSize ?? 0))")
+                                Text(slotSubtitle(kind: kind, slot: slot))
                                     .font(.system(size: 11)).foregroundColor(NikonTheme.textTertiary).lineLimit(1)
                             }
                             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
@@ -176,12 +296,7 @@ public struct LutCenterView: View {
                         .buttonStyle(PlainButtonStyle())
                     }
                 }
-                Button(probeRunning ? "探针运行中…" : "直连探针（只读）") { runProbe() }
-                    .font(.system(size: 15, weight: .bold)).foregroundColor(.white)
-                    .frame(maxWidth: .infinity).frame(height: 46)
-                    .background(probeRunning ? NikonTheme.textTertiary : NikonTheme.accentBlue).cornerRadius(12)
-                    .disabled(probeRunning)
-                Text("探针只列相机对象名，不上传、不删除。确认 PTP 能看见 Z30/LUT 或 Z30/NP3 后，下一版再做真上传。")
+                Text("顶部「读取相机 LUT」只列相机对象名，不上传、不删除。确认 PTP 能看见 Z30/LUT 或 Z30/NP3 后，下一版再做真上传。")
                     .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
                 Button("机身滤镜 C1–C9") { showPictCtrl = true }
                     .font(.system(size: 15, weight: .bold)).foregroundColor(NikonTheme.accentBlue)
@@ -269,12 +384,60 @@ public struct LutCenterView: View {
         return recipes.filter { $0.name.localizedCaseInsensitiveContains(search) || $0.group.localizedCaseInsensitiveContains(search) }
     }
 
+    private func cameraFile(kind: String, index: Int) -> String? {
+        guard let scan = store.lastCameraScan else { return nil }
+        return kind == "photo" ? scan.photoFiles[String(index)] : scan.cloudFiles[String(index)]
+    }
+    /// 扫描过但 PTP 没露 .YF4：槽位状态未知，不能误报空槽位。
+    private var cameraStateUnknown: Bool {
+        guard let scan = store.lastCameraScan else { return false }
+        return !scan.ptpVisible
+    }
+    private func slotIcon(kind: String, slot: LutSlotRecord) -> String {
+        if cameraFile(kind: kind, index: slot.index) != nil { return "checkmark.circle.fill" }
+        if slot.fileName != nil { return "arrow.up.circle.fill" }
+        if cameraStateUnknown { return "questionmark.circle" }
+        return "plus.circle"
+    }
+    private func slotIconColor(kind: String, slot: LutSlotRecord) -> Color {
+        if cameraFile(kind: kind, index: slot.index) != nil { return NikonTheme.readyGreen }
+        if slot.fileName != nil { return NikonTheme.accentBlue }
+        return NikonTheme.textTertiary
+    }
+    private func slotTitle(kind: String, slot: LutSlotRecord) -> String {
+        if cameraFile(kind: kind, index: slot.index) != nil {
+            return slot.name.isEmpty ? "相机已有" : slot.name
+        }
+        if slot.fileName != nil { return slot.name.isEmpty ? "本机已导入" : slot.name }
+        if cameraStateUnknown { return "未知 · PTP 不可见" }
+        return "空槽位"
+    }
+    private func slotSubtitle(kind: String, slot: LutSlotRecord) -> String {
+        if let file = cameraFile(kind: kind, index: slot.index) {
+            if slot.fileName != nil { return "相机已有 · \(file)；本机另有待上传文件" }
+            return "相机已有 · \(file)\(scanIsLive ? "" : "（上次读取）")"
+        }
+        if slot.fileName != nil {
+            return "本机已导入待上传 · \(slot.fileName ?? "") · \(formatBytes(slot.fileSize ?? 0))"
+        }
+        if cameraStateUnknown { return "PTP 没露 LUT 文件，读不到槽位" }
+        return "点这里导入"
+    }
+
     private func runProbe() {
+        guard !probeRunning else { return }
         probeRunning = true
-        MediaSyncService.shared.probeLutFolders { report in
+        probeError = nil
+        MediaSyncService.shared.probeLutFoldersStructured { result in
             DispatchQueue.main.async {
                 probeRunning = false
-                message = report
+                if let error = result.errorMessage {
+                    probeError = error
+                    scanIsLive = false
+                } else {
+                    store.applyCameraScan(result)
+                    scanIsLive = true
+                }
             }
         }
     }
@@ -396,7 +559,75 @@ private struct LutSlotDetailView: View {
             .alert(item: Binding(get: { message.map { LutMessage(text: $0) } }, set: { _ in message = nil })) { item in
                 Alert(title: Text("LUT"), message: Text(item.text), dismissButton: .default(Text("知道了")))
             }
+            .onAppear {
+                scanIsLive = false
+                autoProbeArmed = true
+                autoProbeIfConnected()
+            }
+            .onDisappear { autoProbeArmed = true }
+            .onReceive(connection.$isConnected) { connected in
+                if connected { autoProbeIfConnected() } else { autoProbeArmed = true; scanIsLive = false }
+            }
+            .onReceive(usb.$isUsbConnected) { connected in
+                if connected { autoProbeIfConnected() } else { autoProbeArmed = true; scanIsLive = false }
+            }
         }
+    }
+
+    private var isCameraConnected: Bool { usb.isUsbConnected || connection.isConnected }
+    private var transportLabel: String { usb.isUsbConnected ? "USB" : "Wi-Fi" }
+
+    private var statusTitle: String {
+        if probeRunning { return "正在读取相机 LUT…" }
+        if let probeError = probeError { return "读取失败：\(probeError)" }
+        if isCameraConnected {
+            if scanIsLive, let scan = store.lastCameraScan {
+                if scan.ptpVisible {
+                    return "读取完成：照片 \(scan.photoFiles.count)/16，云创 \(scan.cloudFiles.count)/16"
+                }
+                return "已连接 \(transportLabel)，但 PTP 没露 Z30/LUT 文件（只看到 \(scan.objectCount) 个照片对象）"
+            }
+            return "已连接 \(transportLabel)，点右边读取相机 LUT"
+        }
+        if let scan = store.lastCameraScan {
+            return "未连接相机，显示的是本机记录（上次读取 \(Self.timeText(scan.scannedAt))：照片 \(scan.photoFiles.count)/16，云创 \(scan.cloudFiles.count)/16）"
+        }
+        return "未连接相机，显示的是本机记录"
+    }
+
+    private static func timeText(_ date: Date) -> String {
+        let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"; return f.string(from: date)
+    }
+
+    /// 首屏状态卡：连接状态 + 读取按钮，不用滚到 16 个槽位下面才找得到。
+    private var cameraStatusCard: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: isCameraConnected ? "camera.fill" : "camera")
+                .foregroundColor(isCameraConnected ? NikonTheme.readyGreen : NikonTheme.textTertiary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(statusTitle)
+                    .font(.system(size: 13, weight: .bold)).foregroundColor(NikonTheme.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("只读枚举，不上传、不删除")
+                    .font(.system(size: 11)).foregroundColor(NikonTheme.textTertiary)
+            }
+            Spacer(minLength: 6)
+            Button(probeRunning ? "读取中…" : "读取相机 LUT") { runProbe() }
+                .font(.system(size: 14, weight: .bold)).foregroundColor(.white)
+                .padding(.horizontal, 14).frame(height: 40)
+                .background(probeRunning ? NikonTheme.textTertiary : NikonTheme.accentBlue)
+                .cornerRadius(11)
+                .disabled(probeRunning)
+        }
+        .padding(12)
+        .background(NikonTheme.surfaceCard).cornerRadius(14)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(NikonTheme.borderDim, lineWidth: 1))
+    }
+
+    private func autoProbeIfConnected() {
+        guard autoProbeArmed, isCameraConnected, !probeRunning else { return }
+        autoProbeArmed = false
+        runProbe()
     }
 }
 

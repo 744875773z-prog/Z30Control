@@ -1,4 +1,4 @@
-"""v1.0.42 预览版：纯图标底栏、珍珠白 Z 图标、LUT 中心、图库编辑与合成。"""
+"""v1.0.43 预览版：纯图标底栏、珍珠白 Z 图标、LUT 中心、图库编辑与合成。"""
 import os, struct
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def read(rel): return open(os.path.join(ROOT,rel),encoding='utf-8').read()
@@ -19,7 +19,7 @@ check('LUT 三段','照片 LUT' in lut and '云创色彩' in lut and '下载库'
 check('LUT 16槽本地记录','1...16' in lut and 'LUTLibrary' in lut and 'slots.json' in lut)
 check('云创目录实时拉取','api.github.com/repos/shouryan01/Nikon-Recipes' in lut and 'raw.githubusercontent.com/shouryan01/Nikon-Recipes' in lut)
 check('照片预设34款目录',lut.count('需导入 .cube')>=1 and '月光冷调' in lut and '富士 NC 经典负片' in lut)
-check('直连只读探针','probeLutFolders' in read('Z30Control/Services/MediaSyncService.swift') and '直连探针（只读）' in lut)
+check('直连只读探针','probeLutFolders' in read('Z30Control/Services/MediaSyncService.swift') and '读取相机 LUT' in lut)
 check('C1-C9 入口保留','机身滤镜 C1–C9' in lut and 'PictCtrlView()' in lut)
 check('图库编辑入口','PhotoEditorView(filename: item.filename' in gal)
 check('编辑器真实调整','CIExposureAdjust' in proc and 'CIHighlightShadowAdjust' in proc and 'CIRAWFilter' in proc)
@@ -34,7 +34,7 @@ icon=os.path.join(ROOT,'Z30Control/Resources/Assets.xcassets/AppIcon.appiconset/
 data=open(icon,'rb').read()
 w,h=struct.unpack('>II',data[16:24])
 check('图标1024x1024', (w,h)==(1024,1024))
-check('版本1.0.42/build43双处','MARKETING_VERSION: 1.0.42' in yml and 'CURRENT_PROJECT_VERSION: 43' in yml and '<string>1.0.42</string>' in plist and '<string>43</string>' in plist)
+check('版本1.0.43/build44双处','MARKETING_VERSION: 1.0.43' in yml and 'CURRENT_PROJECT_VERSION: 44' in yml and '<string>1.0.43</string>' in plist and '<string>44</string>' in plist)
 check('project.yml无info块',not any(ln.strip().startswith('info:') for ln in yml.splitlines() if not ln.strip().startswith('#')))
 print(f"\n{len(fails)} failures")
 raise SystemExit(1 if fails else 0)

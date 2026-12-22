@@ -116,7 +116,7 @@ for rel in ("Z30Control/Models/NP3PictureControl.swift",
     check(f"文件已删：{os.path.basename(rel)}",
           not os.path.exists(os.path.join(ROOT, rel)))
 np3_left = [p for p in all_swift() if "NP3" in open(p, encoding="utf-8").read()]
-check("旧 NP3 图库滤镜文件无残留（v1.0.42 LUT 中心除外）", not [p for p in np3_left if "LutCenter" not in p and "MediaSync" not in p],
+check("旧 NP3 图库滤镜文件无残留（v1.0.43 LUT 中心除外）", not [p for p in np3_left if "LutCenter" not in p and "MediaSync" not in p],
       ("残留：" + ", ".join(os.path.basename(p) for p in np3_left)) if np3_left else "")
 check("详情页没有“滤镜（导入 .NP3 配方）”入口",
       "滤镜（导入" not in GALLERY and "NP3FilterView" not in GALLERY)
@@ -145,11 +145,11 @@ check("仍无 0x90CE 删槽代码（注释除外）",
 print("== 6. 版本 + iOS 14 护栏 ==")
 yml = read("project.yml")
 plist = read("Z30Control/Info.plist")
-check("版本 1.0.42 / build 43 两处一致",
-      "MARKETING_VERSION: 1.0.42" in yml
-      and "CURRENT_PROJECT_VERSION: 43" in yml
-      and "<string>1.0.42</string>" in plist
-      and "<string>43</string>" in plist)
+check("版本 1.0.43 / build 44 两处一致",
+      "MARKETING_VERSION: 1.0.43" in yml
+      and "CURRENT_PROJECT_VERSION: 44" in yml
+      and "<string>1.0.43</string>" in plist
+      and "<string>44</string>" in plist)
 check("部署目标还是 14.0", 'deploymentTarget: "14.0"' in yml)
 check("project.yml 没有 info: 块（忽略注释行）",
       not any(re.match(r"\s*info\s*:", ln) for ln in yml.splitlines()

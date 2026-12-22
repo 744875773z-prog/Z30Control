@@ -740,33 +740,76 @@ public final class MediaSyncService: ObservableObject {
     }
 }
 
-// MARK: - v1.0.42 LUT 直连探针（只读）
+// MARK: - LUT 直连探针（只读，v1.0.42 起，v1.0.43 结构化结果）
+
+/// 一次只读探针的结构化结果：界面靠它填充槽位状态，不再只弹一段报告。
+public struct LutProbeResult {
+    public var transport: String          // "USB" / "Wi-Fi" / ""
+    public var objectCount: Int
+    public var filenames: [String]
+    public var errorMessage: String?
+    public var report: String {
+        if let errorMessage = errorMessage { return errorMessage }
+        let upper = filenames.map { $0.uppercased() }
+        let yf4 = upper.filter { $0.hasSuffix(".YF4") }
+        let folders = upper.filter { ["Z30", "LUT", "NP3", "DCIM"].contains($0) }
+        var lines = ["\(transport) 只读探针：共看到 \(objectCount) 个对象。"]
+        lines.append("文件夹名：\(folders.isEmpty ? "没看到 Z30/LUT/NP3/DCIM" : folders.joined(separator: "、"))")
+        lines.append(".YF4 文件：\(yf4.isEmpty ? "没看到" : yf4.prefix(20).joined(separator: "、"))")
+        if yf4.isEmpty && folders.isEmpty {
+            lines.append("结论：PTP 目前只露照片对象，直连上传还不能承诺；下一版再试指定父目录写入。")
+        } else {
+            lines.append("结论：PTP 能看到相关对象，下一版可做小文件写入验证。")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
 extension MediaSyncService {
     /// 只读枚举相机对象名，看看 PTP 能不能看见 Z30/LUT、Z30/NP3 或 .YF4。
     /// 不上传、不删除、不改相机任何东西。最多查 2000 个对象。
-    public func probeLutFolders(completion: @escaping (String) -> Void) {
+    public func probeLutFoldersStructured(completion: @escaping (LutProbeResult) -> Void) {
         if UsbCameraManager.shared.isUsbConnected {
             UsbCameraManager.shared.fetchCardItemsViaPTP(limit: 2000) { entries in
-                completion(Self.probeReport(names: entries.map { $0.filename }, transport: "USB"))
+                if entries.isEmpty {
+                    completion(LutProbeResult(transport: "USB", objectCount: 0, filenames: [],
+                        errorMessage: "USB 已连接，但没读到任何对象（卡为空或 PTP 枚举失败）。"))
+                } else {
+                    completion(LutProbeResult(transport: "USB", objectCount: entries.count,
+                        filenames: entries.map { $0.filename }, errorMessage: nil))
+                }
             }
             return
         }
         guard ptpClient.isSessionOpen else {
-            completion("还没连相机。先用 USB-C 或 Wi-Fi 热点连上，再点探针。")
+            completion(LutProbeResult(transport: "", objectCount: 0, filenames: [],
+                errorMessage: "还没连相机。先用 USB-C 或 Wi-Fi 热点连上，再点读取。"))
             return
         }
         ptpClient.getStorageIDs { [weak self] ids in
             guard let self = self, let storage = ids.first else {
-                completion("Wi-Fi 已连，但读不到存储卡。")
+                completion(LutProbeResult(transport: "Wi-Fi", objectCount: 0, filenames: [],
+                    errorMessage: "Wi-Fi 已连，但读不到存储卡。"))
                 return
             }
             self.ptpClient.getObjectHandles(storageID: storage) { handles in
+                guard !handles.isEmpty else {
+                    completion(LutProbeResult(transport: "Wi-Fi", objectCount: 0, filenames: [],
+                        errorMessage: "Wi-Fi 已连，但没读到任何对象（卡为空或 PTP 枚举失败）。"))
+                    return
+                }
                 let capped = Array(handles.prefix(2000))
                 self.probeWifi(handles: capped, index: 0, names: []) { names in
-                    completion(Self.probeReport(names: names, transport: "Wi-Fi"))
+                    completion(LutProbeResult(transport: "Wi-Fi", objectCount: names.count,
+                        filenames: names, errorMessage: nil))
                 }
             }
         }
+    }
+
+    /// 旧接口保留：只回报告字符串。
+    public func probeLutFolders(completion: @escaping (String) -> Void) {
+        probeLutFoldersStructured { completion($0.report) }
     }
 
     private func probeWifi(handles: [UInt32], index: Int, names: [String], done: @escaping ([String]) -> Void) {
@@ -777,20 +820,5 @@ extension MediaSyncService {
             if let info = info { next.append(info.filename) }
             self.probeWifi(handles: handles, index: index + 1, names: next, done: done)
         }
-    }
-
-    private static func probeReport(names: [String], transport: String) -> String {
-        let upper = names.map { $0.uppercased() }
-        let yf4 = upper.filter { $0.hasSuffix(".YF4") }
-        let folders = upper.filter { ["Z30", "LUT", "NP3", "DCIM"].contains($0) }
-        var lines = ["\(transport) 只读探针：共看到 \(names.count) 个对象。"]
-        lines.append("文件夹名：\(folders.isEmpty ? "没看到 Z30/LUT/NP3/DCIM" : folders.joined(separator: "、"))")
-        lines.append(".YF4 文件：\(yf4.isEmpty ? "没看到" : yf4.prefix(20).joined(separator: "、"))")
-        if yf4.isEmpty && folders.isEmpty {
-            lines.append("结论：PTP 目前只露照片对象，直连上传还不能承诺；下一版再试指定父目录写入。")
-        } else {
-            lines.append("结论：PTP 能看到相关对象，下一版可做小文件写入验证。")
-        }
-        return lines.joined(separator: "\n")
     }
 }
