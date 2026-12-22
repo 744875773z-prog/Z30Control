@@ -1,4 +1,4 @@
-"""v1.0.51: 自定义 -ptp WL.PATCH 的 lut01-16 ptp-xfer 上传 + 警告/覆盖确认。"""
+"""v1.0.52: 自定义 -ptp WL.PATCH 的 lut01-16 ptp-xfer 上传 + 警告/覆盖确认。"""
 import os, re
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def read(rel): return open(os.path.join(ROOT, rel), encoding='utf-8').read()
@@ -27,7 +27,7 @@ check('WL.PATCH入口未暴露UI', '.uploadWlPatch(' not in all_swift)
 check('标准PTP写入测试保留', '写入测试（可逆）' in lut and 'runLutWriteTest' in media)
 code = '\n'.join(ln.split('//')[0] for ln in all_swift.splitlines())
 check('无 DelCstPicCtrl/0x90CE', 'DelCstPicCtrl' not in code and '0x90CE' not in code)
-check('版本1.0.51/build 52双处', 'MARKETING_VERSION: 1.0.51' in yml and 'CURRENT_PROJECT_VERSION: 52' in yml and '<string>1.0.51</string>' in plist and '<string>52</string>' in plist)
+check('版本1.0.52/build 53双处', 'MARKETING_VERSION: 1.0.52' in yml and 'CURRENT_PROJECT_VERSION: 53' in yml and '<string>1.0.52</string>' in plist and '<string>53</string>' in plist)
 check('project.yml无info块', not any(ln.strip().startswith('info:') for ln in yml.splitlines() if not ln.strip().startswith('#')))
 print(f"\n{len(fails)} failures")
 raise SystemExit(1 if fails else 0)

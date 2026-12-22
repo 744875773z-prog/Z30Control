@@ -254,7 +254,16 @@ public final class WonderLanternLutUploader: ObservableObject {
                 onProgress(0.01, self.statusText)
             }
 
+            // v1.0.52：finish 只执行一次，任何阶段超时/迟到回调都不会重复收尾，
+            // isUploading 在所有出口（成功/失败/取消/超时）必复位。
+            var finishedOnce = false
+            let finishLock = NSLock()
             let finish: (Result<String, Error>) -> Void = { result in
+                finishLock.lock()
+                let first = !finishedOnce
+                finishedOnce = true
+                finishLock.unlock()
+                guard first else { return }
                 try? readHandle.close()
                 DispatchQueue.main.async {
                     usb.resumeLiveViewFetching()
@@ -270,12 +279,34 @@ public final class WonderLanternLutUploader: ObservableObject {
                 }
             }
 
+            // 带超时的 PTP 发送：回调永不回来时按超时失败收尾，isUploading 不卡死。
+            func sendTimed(opCode: UInt16, params: [UInt32], outData: Data?, timeout: TimeInterval,
+                           stage: String, done: @escaping (UInt16?, String) -> Void) {
+                var doneOnce = false
+                let lock = NSLock()
+                func fire(_ code: UInt16?, _ detail: String) {
+                    lock.lock(); let first = !doneOnce; doneOnce = true; lock.unlock()
+                    if first { done(code, detail) }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
+                    fire(nil, "\(stage) 超时（\(Int(timeout)) 秒无响应）")
+                }
+                usb.sendRawPTPCommand(opCode: opCode, params: params, outData: outData) { _, code, _, detail in
+                    fire(code, detail)
+                }
+            }
+            func abortThenFinish(_ error: Error) {
+                sendTimed(opCode: PtpOperationCode.wlAbortWrite.rawValue, params: [], outData: nil,
+                          timeout: 10, stage: "AbortWrite(0x9FF5)") { _, _ in
+                    finish(.failure(error))
+                }
+            }
+
             // 1) 0x9FF2 BeginWrite(target_id, total_size, expected_crc32)
-            usb.sendRawPTPCommand(
+            sendTimed(opCode: PtpOperationCode.wlBeginWrite.rawValue,
+                      params: [targetId, UInt32(total), crc], outData: nil,
+                      timeout: 15, stage: "BeginWrite(0x9FF2)") { code, detail in
                 opCode: PtpOperationCode.wlBeginWrite.rawValue,
-                params: [targetId, UInt32(total), crc],
-                outData: nil
-            ) { _, code, _, detail in
                 guard code == PtpResponseCode.ok.rawValue else {
                     if code == PtpResponseCode.operationNotSupported.rawValue {
                         finish(.failure(WonderLanternUploadError.cameraNotPatched("0x2005 OperationNotSupported")))
@@ -289,13 +320,7 @@ public final class WonderLanternLutUploader: ObservableObject {
                 let startTime = CFAbsoluteTimeGetCurrent()
                 func sendNextChunk(offset: Int) {
                     if self.cancelRequested {
-                        usb.sendRawPTPCommand(
-                            opCode: PtpOperationCode.wlAbortWrite.rawValue,
-                            params: [],
-                            outData: nil
-                        ) { _, _, _, _ in
-                            finish(.failure(WonderLanternUploadError.cancelled))
-                        }
+                        abortThenFinish(WonderLanternUploadError.cancelled)
                         return
                     }
 
@@ -305,24 +330,15 @@ public final class WonderLanternLutUploader: ObservableObject {
                             self.statusText = "传输完成，等待相机校验并落地 \(remoteLabel)…"
                             onProgress(0.99, self.statusText)
                         }
-                        usb.sendRawPTPCommand(
-                            opCode: PtpOperationCode.wlCommitWrite.rawValue,
-                            params: [],
-                            outData: nil
-                        ) { _, commitCode, _, commitDetail in
+                        sendTimed(opCode: PtpOperationCode.wlCommitWrite.rawValue, params: [], outData: nil,
+                                  timeout: 60, stage: "CommitWrite(0x9FF4)") { commitCode, commitDetail in
                             if commitCode == PtpResponseCode.ok.rawValue {
                                 let elapsed = max(0.1, CFAbsoluteTimeGetCurrent() - startTime)
                                 let mb = Double(total) / 1024 / 1024
                                 let speed = mb / elapsed
                                 finish(.success(String(format: "已上传 %@ → %@（%.1f MB，%.1f MB/s，校验通过）", displayName, remoteLabel, mb, speed)))
                             } else {
-                                usb.sendRawPTPCommand(
-                                    opCode: PtpOperationCode.wlAbortWrite.rawValue,
-                                    params: [],
-                                    outData: nil
-                                ) { _, _, _, _ in
-                                    finish(.failure(WonderLanternUploadError.ptpFailed(stage: "CommitWrite(0x9FF4)", code: commitCode, detail: commitDetail)))
-                                }
+                                abortThenFinish(WonderLanternUploadError.ptpFailed(stage: "CommitWrite(0x9FF4)", code: commitCode, detail: commitDetail))
                             }
                         }
                         return
@@ -333,13 +349,7 @@ public final class WonderLanternLutUploader: ObservableObject {
                         readHandle.readData(ofLength: toRead)
                     }
                     guard !chunk.isEmpty else {
-                        usb.sendRawPTPCommand(
-                            opCode: PtpOperationCode.wlAbortWrite.rawValue,
-                            params: [],
-                            outData: nil
-                        ) { _, _, _, _ in
-                            finish(.failure(WonderLanternUploadError.ptpFailed(stage: "读取分块", code: nil, detail: "文件读取提前结束")))
-                        }
+                        abortThenFinish(WonderLanternUploadError.ptpFailed(stage: "读取分块", code: nil, detail: "文件读取提前结束"))
                         return
                     }
 
@@ -350,19 +360,10 @@ public final class WonderLanternLutUploader: ObservableObject {
                     let totalMB = Double(total) / 1024 / 1024
                     let speed = sentMB / elapsed
 
-                    usb.sendRawPTPCommand(
-                        opCode: PtpOperationCode.wlWriteChunk.rawValue,
-                        params: [UInt32(offset)],
-                        outData: chunk
-                    ) { _, chunkCode, _, chunkDetail in
+                    sendTimed(opCode: PtpOperationCode.wlWriteChunk.rawValue, params: [UInt32(offset)],
+                              outData: chunk, timeout: 30, stage: "WriteChunk(0x9FF3)") { chunkCode, chunkDetail in
                         guard chunkCode == PtpResponseCode.ok.rawValue else {
-                            usb.sendRawPTPCommand(
-                                opCode: PtpOperationCode.wlAbortWrite.rawValue,
-                                params: [],
-                                outData: nil
-                            ) { _, _, _, _ in
-                                finish(.failure(WonderLanternUploadError.ptpFailed(stage: "WriteChunk(0x9FF3)", code: chunkCode, detail: chunkDetail)))
-                            }
+                            abortThenFinish(WonderLanternUploadError.ptpFailed(stage: "WriteChunk(0x9FF3)", code: chunkCode, detail: chunkDetail))
                             return
                         }
                         DispatchQueue.main.async {

@@ -9,6 +9,13 @@ public struct LutSlotRecord: Codable, Identifiable {
     public var name: String
     public var fileName: String?
     public var fileSize: Int64?
+    /// v1.0.52：已成功上传到相机的本机文件名。与 fileName 相同则不再提示「待上传」。
+    public var uploadedFileName: String?
+}
+
+/// v1.0.52：上传 commit 成功后通知 LUT 主页自动重读槽位名字（userInfo["slot"] = 槽位号）。
+extension Notification.Name {
+    static let lutUploadDidFinish = Notification.Name("Z30Control.lutUploadDidFinish")
 }
 
 /// 上次从相机只读扫描到的 LUT 槽位（与本机导入记录分开存，互不覆盖）。
@@ -162,6 +169,12 @@ public final class LutLibraryStore: ObservableObject {
         else { cloudSlots[record.index - 1] = record }
         save()
     }
+    /// v1.0.52：上传成功后记下已上传文件名，主页不再把该槽标为「待上传」。
+    public func markUploaded(kind: String, index: Int, fileName: String?) {
+        var record = kind == "photo" ? photoSlots[index - 1] : cloudSlots[index - 1]
+        record.uploadedFileName = fileName
+        update(record)
+    }
     @discardableResult
     public func importFile(from url: URL, kind: String, index: Int, displayName: String? = nil) -> Bool {
         let scoped = url.startAccessingSecurityScopedResource()
@@ -176,6 +189,7 @@ public final class LutLibraryStore: ObservableObject {
         let size = (try? FileManager.default.attributesOfItem(atPath: dest.path)[.size] as? NSNumber)?.int64Value ?? 0
         var record = kind == "photo" ? photoSlots[index - 1] : cloudSlots[index - 1]
         record.fileName = stored
+        record.uploadedFileName = nil
         record.fileSize = size
         record.name = displayName ?? (url.lastPathComponent as NSString).deletingPathExtension
         update(record)
@@ -190,6 +204,7 @@ public final class LutLibraryStore: ObservableObject {
         do { try data.write(to: dest) } catch { return false }
         var record = kind == "photo" ? photoSlots[index - 1] : cloudSlots[index - 1]
         record.fileName = stored
+        record.uploadedFileName = nil
         record.fileSize = Int64(data.count)
         record.name = displayName ?? (fileName as NSString).deletingPathExtension
         _ = ext
@@ -241,6 +256,8 @@ public struct LutCenterView: View {
     @State private var namesReport = ""
     @State private var showNamesDetail = false
     @State private var copiedNamesReport = false
+    @State private var probeGeneration = 0
+    @State private var writeGeneration = 0
 
     private let photoPresets = [
         "富士 NC 经典负片", "富士 CC 经典正片", "富士 NN 怀旧负片", "富士 REALA ACE",
@@ -320,6 +337,12 @@ public struct LutCenterView: View {
             .onReceive(connection.$isConnected) { connected in
                 if connected { autoProbeIfConnected() } else { autoProbeArmed = true; scanIsLive = false }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .lutUploadDidFinish)) { note in
+                // v1.0.52：上传成功后自动重读 16 个槽位名字，卡片/缓存时间戳随之刷新，
+                // 不再停在上传前的旧名字（如 Night Scenery）。
+                let slot = note.userInfo?["slot"] as? Int
+                runReadNames(afterUploadSlot: slot)
+            }
             .onReceive(usb.$isUsbConnected) { connected in
                 if connected { autoReadNamesIfConnected() } else { autoProbeArmed = true; autoNamesArmed = true; scanIsLive = false; namesLive = false }
             }
@@ -392,12 +415,16 @@ public struct LutCenterView: View {
                     .cornerRadius(11)
                     .disabled(probeRunning || writeRunning)
             }
-            Button(nameReader.isReading ? "读取名字中…" : "读取槽位名字") { runReadNames() }
+            // v1.0.52：绿按钮永远可点——忙时排队+横幅反馈，没连 USB 也给提示，
+            // 绝不再出现「点不动」且无任何反应。
+            Button(nameReader.isReading ? "读取名字中…（点我排队再读）" : "读取槽位名字") {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                runReadNames()
+            }
                 .font(.system(size: 14, weight: .bold)).foregroundColor(.white)
                 .frame(maxWidth: .infinity).frame(height: 40)
-                .background(usb.isUsbConnected && !nameReader.isReading ? NikonTheme.readyGreen : NikonTheme.textTertiary)
+                .background(usb.isUsbConnected ? NikonTheme.readyGreen : NikonTheme.textTertiary)
                 .cornerRadius(11)
-                .disabled(!usb.isUsbConnected || nameReader.isReading)
             Button(writeRunning ? "写入测试进行中…" : "写入测试（可逆）") { showWriteConfirm = true }
                 .font(.system(size: 14, weight: .bold))
                 .foregroundColor(usb.isUsbConnected && !writeRunning && !probeRunning ? .orange : NikonTheme.textTertiary)
@@ -488,6 +515,15 @@ public struct LutCenterView: View {
     private func runWriteTest() {
         guard usb.isUsbConnected, !writeRunning, !probeRunning else { return }
         writeRunning = true
+        writeGeneration += 1
+        let gen = writeGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 120) {
+            if writeRunning && writeGeneration == gen {
+                writeRunning = false
+                writeProgress = "写入测试超时已复位"
+                if pendingNamesRead { runReadNames() }
+            }
+        }
         copiedWriteReport = false
         writeProgress = "写入测试：准备…"
         MediaSyncService.shared.runLutWriteTest(progress: { text in
@@ -600,7 +636,7 @@ public struct LutCenterView: View {
         if kind == "photo", cameraNameState(index: slot.index) == .empty { return "circle" }
         if kind == "photo", cameraNameState(index: slot.index) == .failed { return "exclamationmark.circle" }
         if cameraFile(kind: kind, index: slot.index) != nil { return "checkmark.circle.fill" }
-        if slot.fileName != nil { return "arrow.up.circle.fill" }
+        if hasPendingUpload(slot) { return "arrow.up.circle.fill" }
         if cameraStateUnknown { return "questionmark.circle" }
         return "plus.circle"
     }
@@ -608,7 +644,7 @@ public struct LutCenterView: View {
         if kind == "photo", cameraName(index: slot.index) != nil { return NikonTheme.readyGreen }
         if kind == "photo", cameraNameState(index: slot.index) == .failed { return .orange }
         if cameraFile(kind: kind, index: slot.index) != nil { return NikonTheme.readyGreen }
-        if slot.fileName != nil { return NikonTheme.accentBlue }
+        if hasPendingUpload(slot) { return NikonTheme.accentBlue }
         return NikonTheme.textTertiary
     }
     private func slotTitle(kind: String, slot: LutSlotRecord) -> String {
@@ -623,14 +659,19 @@ public struct LutCenterView: View {
         if cameraStateUnknown { return "未知 · PTP 不可见" }
         return "空槽位"
     }
+    /// 本机文件还没传进相机才算待上传；刚传完的那个文件不再提示（v1.0.52）。
+    private func hasPendingUpload(_ slot: LutSlotRecord) -> Bool {
+        guard let fileName = slot.fileName else { return false }
+        return fileName != slot.uploadedFileName
+    }
     private func slotSubtitle(kind: String, slot: LutSlotRecord) -> String {
         if kind == "photo", cameraNameState(index: slot.index) != nil {
             let when = namesLive ? "刚读取" : "上次读取 \(store.lastCameraScan?.namesReadAt.map(Self.timeText) ?? "")"
-            if slot.fileName != nil { return "\(when) · 本机另有待上传文件" }
+            if hasPendingUpload(slot) { return "\(when) · 本机另有待上传文件" }
             return "\(when) · LUT\(String(format: "%02d", slot.index)).YF4"
         }
         if let file = cameraFile(kind: kind, index: slot.index) {
-            if slot.fileName != nil { return "相机已有 · \(file)；本机另有待上传文件" }
+            if hasPendingUpload(slot) { return "相机已有 · \(file)；本机另有待上传文件" }
             return "相机已有 · \(file)\(scanIsLive ? "" : "（上次读取）")"
         }
         if slot.fileName != nil {
@@ -648,25 +689,32 @@ public struct LutCenterView: View {
         runReadNames()
     }
 
-    private func runReadNames() {
+    private func runReadNames(afterUploadSlot: Int? = nil) {
+        let uploadPrefix = afterUploadSlot.map { String(format: "LUT%02d 上传成功，", $0) } ?? ""
         guard usb.isUsbConnected else {
-            namesSummary = "没连 USB，先用线连上相机再读槽位名字。"
+            namesSummary = uploadPrefix + "没连 USB，先用线连上相机再读槽位名字。"
             return
         }
-        guard !nameReader.isReading else { return }
+        if nameReader.isReading {
+            // 上传后刷新绝不静默丢弃：排队，等当前读取结束在回调里补跑。
+            pendingNamesRead = true
+            namesSummary = uploadPrefix + "正在读取槽位名字，读完自动再刷新…"
+            return
+        }
         if probeRunning || writeRunning {
             pendingNamesRead = true
-            namesSummary = "正在读取相机 LUT，读完自动接着读槽位名字…"
+            namesSummary = uploadPrefix + "正在读取相机 LUT，读完自动接着读槽位名字…"
             return
         }
         pendingNamesRead = false
         probeError = nil
-        namesSummary = "正在读取槽位名字…"
+        namesSummary = uploadPrefix + "正在自动刷新槽位名字…"
         copiedNamesReport = false
         nameReader.readAllSlotNames { results in
             store.applySlotNames(results)
             namesLive = true
-            namesSummary = WonderLanternLutNameReader.summary(results)
+            namesSummary = uploadPrefix + WonderLanternLutNameReader.summary(results)
+            if pendingNamesRead { runReadNames() }
             namesReport = WonderLanternLutNameReader.report(results)
             autoProbeIfConnected()
             if results.first?.state == .needsPatch {
@@ -687,6 +735,16 @@ public struct LutCenterView: View {
         guard !probeRunning, !writeRunning else { return }
         probeRunning = true
         probeError = nil
+        probeGeneration += 1
+        let gen = probeGeneration
+        // v1.0.52 看门狗：探针 90 秒没回来强制复位，排队的读名字照常补跑。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 90) {
+            if probeRunning && probeGeneration == gen {
+                probeRunning = false
+                probeError = "探针超时已复位"
+                if pendingNamesRead { runReadNames() }
+            }
+        }
         MediaSyncService.shared.probeLutFoldersStructured { result in
             DispatchQueue.main.async {
                 probeRunning = false
@@ -773,6 +831,8 @@ private struct LutSlotDetailView: View {
     @State private var showUploadConfirm = false
     @State private var uploadProgress: Double = 0
     @State private var uploadText: String = ""
+    /// v1.0.52：上传 commit 成功的时刻；之后读回的名字才算刷新后的新名字。
+    @State private var uploadDoneAt: Date?
 
     private var localFileURL: URL? {
         guard let fileName = slot.fileName else { return nil }
@@ -804,6 +864,15 @@ private struct LutSlotDetailView: View {
                     .frame(maxWidth: .infinity).frame(height: 46)
                     .background(NikonTheme.accentBlue).cornerRadius(12)
                     .disabled(uploader.isUploading)
+                if let doneAt = uploadDoneAt {
+                    Text(uploadSuccessText(doneAt: doneAt))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(NikonTheme.readyGreen)
+                        .cornerRadius(10)
+                }
                 if let message = message {
                     Text(message)
                         .font(.system(size: 13, weight: .semibold))
@@ -874,7 +943,7 @@ private struct LutSlotDetailView: View {
                 .background(NikonTheme.accentBlueLight).cornerRadius(12)
                 .disabled(uploader.isUploading)
                 Button("清空本机记录") {
-                    slot.name = ""; slot.fileName = nil; slot.fileSize = nil
+                    slot.name = ""; slot.fileName = nil; slot.fileSize = nil; slot.uploadedFileName = nil
                     store.update(slot)
                     presentationMode.wrappedValue.dismiss()
                 }
@@ -946,10 +1015,23 @@ private struct LutSlotDetailView: View {
         }
     }
 
+    /// 上传成功横幅：刷新读回前显示「正在自动刷新」，读回后直接显示相机里的新名字。
+    private func uploadSuccessText(doneAt: Date) -> String {
+        let label = String(format: "LUT%02d", slot.index)
+        if let scan = store.lastCameraScan, let readAt = scan.namesReadAt, readAt > doneAt,
+           let name = scan.photoNames?[String(slot.index)] {
+            return "上传成功，相机 \(label) 现在是：\(name)"
+        }
+        return "上传成功，正在自动刷新槽位名字…"
+    }
+
     private func startUsbUpload() {
         guard let url = localFileURL else { return }
         uploadProgress = 0
         uploadText = "准备上传…"
+        uploadDoneAt = nil
+        message = nil
+        let uploadedFileName = slot.fileName
         uploader.uploadYf4(
             fileURL: url,
             slot: slot.index,
@@ -959,8 +1041,14 @@ private struct LutSlotDetailView: View {
             },
             completion: { result in
                 switch result {
-                case .success(let msg):
-                    message = msg
+                case .success:
+                    // v1.0.52：记已上传（清待上传提示）+ 通知主页自动重读 16 槽名字。
+                    store.markUploaded(kind: slot.kind, index: slot.index, fileName: uploadedFileName)
+                    slot.uploadedFileName = uploadedFileName
+                    uploadDoneAt = Date()
+                    message = nil
+                    NotificationCenter.default.post(name: .lutUploadDidFinish, object: nil,
+                                                    userInfo: ["slot": slot.index])
                 case .failure(let err):
                     message = err.localizedDescription
                 }

@@ -47,6 +47,7 @@ public final class WonderLanternLutNameReader: ObservableObject {
 
     @Published public private(set) var isReading = false
     @Published public private(set) var progressText = ""
+    private var readingStartedAt: Date?
 
     private init() {}
 
@@ -72,7 +73,17 @@ public final class WonderLanternLutNameReader: ObservableObject {
 
     /// 顺序读 16 个槽位名字（PTP 一次一个事务）。completion 在主线程回调。
     public func readAllSlotNames(completion: @escaping ([LutSlotNameResult]) -> Void) {
-        guard !isReading else { return }
+        if isReading {
+            // v1.0.52 防卡死：读取超过 45 秒还没结束视为挂死，强制复位后重新读，
+            // 绝不让 isReading 永久为 true 把绿色按钮锁死。
+            if let started = readingStartedAt, Date().timeIntervalSince(started) > 45 {
+                isReading = false
+                progressText = ""
+                UsbCameraManager.shared.resumeLiveViewFetching()
+            } else {
+                return
+            }
+        }
         guard UsbCameraManager.shared.isUsbConnected else {
             completion((1...16).map {
                 LutSlotNameResult(index: $0, state: .failed, name: nil, detail: "未连接相机（USB）")
@@ -80,6 +91,7 @@ public final class WonderLanternLutNameReader: ObservableObject {
             return
         }
         isReading = true
+        readingStartedAt = Date()
         progressText = "正在读取槽位名字 0/16…"
         UsbCameraManager.shared.pauseLiveViewFetching()
         var results: [LutSlotNameResult] = []
@@ -88,6 +100,7 @@ public final class WonderLanternLutNameReader: ObservableObject {
             if slot > 16 {
                 DispatchQueue.main.async {
                     self.isReading = false
+                    self.readingStartedAt = nil
                     self.progressText = ""
                     UsbCameraManager.shared.resumeLiveViewFetching()
                     completion(results)
@@ -113,8 +126,16 @@ public final class WonderLanternLutNameReader: ObservableObject {
                     result = LutSlotNameResult(index: slot, state: .failed, name: nil, detail: diag, responseCode: code, payloadBytes: payload?.count ?? 0)
                 }
                 results.append(result)
+                // v1.0.52：单槽超时（无响应码）说明 PTP 通道已挂（上传后相机忙时常见），
+                // 立刻中止整轮并复位，别让 16 槽逐个等 8 秒把按钮锁两分钟。
+                if code == nil {
+                    for rest in (slot + 1)..<17 {
+                        results.append(LutSlotNameResult(index: rest, state: .failed, name: nil,
+                                                         detail: "前一槽读取超时，已中止本轮，请再点一次「读取槽位名字」"))
+                    }
+                    step(17)
                 // 旧补丁：第一个槽就 0x201D，后面不用再逐个问。
-                if result.state == .needsPatch {
+                } else if result.state == .needsPatch {
                     for rest in (slot + 1)..<17 {
                         results.append(LutSlotNameResult(index: rest, state: .needsPatch, name: nil,
                                                          detail: result.detail))
