@@ -36,6 +36,8 @@ check('界面按钮+确认框', '写入测试（可逆）' in lut and 'showWrite
 check('确认文案说明', '永不删除 Z30/LUT 文件夹' in lut and '只删除本测试创建' in lut)
 check('报告可复制', '复制写入测试报告' in lut and 'writeDetailSheet' in lut)
 check('按钮USB门禁', '.disabled(!usb.isUsbConnected || writeRunning || probeRunning)' in lut)
+check('云创未启用说明', '你的当前固件未启用云创色彩' in lut and 'B01–B16 现在装不进相机' in lut and '下载库配方先存本机' in lut)
+check('云创页保留不删', '云创色彩' in lut and 'slotGrid(kind: "cloud"' in lut)
 # 写入测试实际发出的操作码白名单
 sent = set(re.findall(r'raw\((0x[0-9A-Fa-f]+)', runner))
 check('操作码白名单', sent <= {'0x1004', '0x1007', '0x1008', '0x1009', '0x100B', '0x100C', '0x100D'})

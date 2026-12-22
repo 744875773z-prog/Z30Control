@@ -378,8 +378,15 @@ public struct LutCenterView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text(kind == "photo"
                      ? "WonderLantern 照片 LUT，16 个槽位。点槽位导入 .cube / .YF4 并记名字；相机里已有的会标「相机已有」。"
-                     : "尼康云创色彩，16 个槽位。点槽位导入 .NP3 / .YF4，或去下载库一键装；相机里已有的会标「相机已有」。")
+                     : "尼康云创色彩，16 个槽位（本机暂存）。点槽位导入 .NP3 / .YF4，或去下载库先存本机。")
                     .font(.system(size: 13)).foregroundColor(NikonTheme.textSecondary)
+                if kind == "cloud" {
+                    Text("你的当前固件未启用云创色彩，只有照片 LUT。B01–B16 现在装不进相机；下载库配方先存本机，升级/启用云创后再装。")
+                        .font(.system(size: 13, weight: .bold)).foregroundColor(.orange)
+                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.12)).cornerRadius(12)
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange.opacity(0.5), lineWidth: 1))
+                }
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                     ForEach(slots) { slot in
                         Button { selectedSlot = slot } label: {
@@ -420,7 +427,7 @@ public struct LutCenterView: View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
                 Text("云创配方").font(.system(size: 18, weight: .black))
-                Text("点配方下载单个 .NP3 并装到选中的云创槽位（本机记录）。文件来自公开仓库 shouryan01/Nikon-Recipes，不打包进软件。")
+                Text("你的当前固件未启用云创色彩：点配方下载单个 .NP3 只先存本机暂存槽位，装不进相机；升级/启用云创后再装。文件来自公开仓库 shouryan01/Nikon-Recipes，不打包进软件。")
                     .font(.system(size: 13)).foregroundColor(NikonTheme.textSecondary)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -596,7 +603,7 @@ public struct LutCenterView: View {
                 }
                 let fileName = (recipe.path as NSString).lastPathComponent
                 if store.importData(data, fileName: fileName, kind: "cloud", index: targetCloudSlot, displayName: recipe.name) {
-                    message = "已下载并装到 B\(String(format: "%02d", targetCloudSlot))（本机记录）。直连上传相机待探针验证。"
+                    message = "已下载并暂存到 B\(String(format: "%02d", targetCloudSlot))（本机记录）。你的当前固件未启用云创色彩，还装不进相机；升级/启用云创后再装。"
                 } else {
                     message = "下载到了，但保存失败。"
                 }
