@@ -2,12 +2,14 @@
 //  WonderLanternLutUploader.swift
 //  Z30Control
 //
-//  通过 Wonder Lantern Z30 私有 ptp_xfer 通道（0x9FF2..0x9FF5）经 USB 直连
-//  将 .YF4 照片 LUT（以及可选的 WL.PATCH）流式上传到相机 SD 卡。
+//  Wonder Lantern Z30 私有 ptp_xfer 通道（0x9FF2..0x9FF5）流式上传骨架。
 //
-//  协议约定（与 wonder-lantern-z30 features/research/ptp_xfer.py 严格一致）：
-//    target_id: 0 = Z30/WL.PATCH, 1 = EG209020.BIN, 7..22 = lut01..lut16
-//    MAX_FILE_SIZE: 65 MiB (68,157,440 字节，容纳 64 MiB + 1 KiB 的 .YF4)
+//  安全警告（2026-12-22 上游审计）：wonder-lantern-z30 的 WRITE_TARGETS
+//  白名单只有 0 wl-patch、1 eg-bin、2 zimage、3 z30-dtb、4 autorun、
+//  5 wifi-conf、6 core-zmod、7 test-pat、8 wl-skip，没有任何 LUT 目标。
+//  严禁把 LUT 槽位映射到 target_id；本文件不提供 LUT 上传入口，
+//  uploadWlPatch 也未接任何 UI。待带 LUT 目标的 WL.PATCH 就绪后再启用。
+//    MAX_FILE_SIZE: 65 MiB (68,157,440 字节)
 //    0x9FF2 BeginWrite(target_id, total_size, expected_crc32) [无数据]
 //    0x9FF3 WriteChunk(offset) [主机 -> 相机]
 //    0x9FF4 CommitWrite() [无数据，校验通过后删除旧文件并原子改名]
@@ -55,9 +57,8 @@ public enum WonderLanternUploadError: LocalizedError {
 public final class WonderLanternLutUploader: ObservableObject {
     public static let shared = WonderLanternLutUploader()
 
-    /// 与 ptp_xfer.py 严格对应：wl-patch = 0, lut01 = 7 ... lut16 = 22
+    /// 上游白名单 target_id 0 = wl-patch。无 LUT target，禁止臆造映射。
     public static let wlPatchTargetId: UInt32 = 0
-    public static let firstLutTargetId: UInt32 = 7
     public static let maxFileSize: Int = 65 * 1024 * 1024
     /// 单块 512 KiB：兼顾 USB 吞吐与 iOS ImageCaptureCore 内存安全
     public static let chunkSize: Int = 512 * 1024
@@ -129,34 +130,8 @@ public final class WonderLanternLutUploader: ObservableObject {
 
     // MARK: - 公开上传入口
 
-    /// 将本地 .YF4 文件经 USB 流式上传到相机 Z30/LUT/LUT01..16.YF4
-    public func uploadYf4(
-        fileURL: URL,
-        slot: Int,
-        onProgress: @escaping (Double, String) -> Void,
-        completion: @escaping (Result<String, Error>) -> Void
-    ) {
-        guard (1...16).contains(slot) else {
-            completion(.failure(WonderLanternUploadError.invalidSlot(slot)))
-            return
-        }
-        guard fileURL.pathExtension.uppercased() == "YF4" else {
-            completion(.failure(WonderLanternUploadError.notYf4File(fileURL.lastPathComponent)))
-            return
-        }
-        let targetId = Self.firstLutTargetId + UInt32(slot - 1)
-        let slotName = String(format: "LUT%02d.YF4", slot)
-        streamUpload(
-            fileURL: fileURL,
-            targetId: targetId,
-            remoteLabel: slotName,
-            displayName: fileURL.lastPathComponent,
-            onProgress: onProgress,
-            completion: completion
-        )
-    }
-
-    /// 进阶：将新的 WL.PATCH 经 USB 流式更新到相机 Z30/WL.PATCH（重启生效）
+    /// 未接 UI：将新的 WL.PATCH 经 USB 流式更新到相机 Z30/WL.PATCH（重启生效）。
+    /// v1.0.47 不暴露此入口，避免误刷。
     public func uploadWlPatch(
         fileURL: URL,
         onProgress: @escaping (Double, String) -> Void,
