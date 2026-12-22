@@ -1,4 +1,4 @@
-"""v1.0.49: 读名字竞态修复+诊断。"""
+"""v1.0.50: 读名字竞态修复+诊断。"""
 import pathlib,sys
 root=pathlib.Path(__file__).resolve().parent.parent
 view=(root/'Z30Control/Views/LUT/LutCenterView.swift').read_text()
@@ -8,7 +8,7 @@ fails=[]
 def check(name,cond):
     print(('PASS ' if cond else 'FAIL ')+name)
     if not cond: fails.append(name)
-check('版本1.0.49/build50双处','MARKETING_VERSION: 1.0.49' in yml and 'CURRENT_PROJECT_VERSION: 50' in yml and '<string>1.0.49</string>' in plist and '<string>50</string>' in plist)
+check('版本1.0.50/build50双处','MARKETING_VERSION: 1.0.50' in yml and 'CURRENT_PROJECT_VERSION: 51' in yml and '<string>1.0.50</string>' in plist and '<string>51</string>' in plist)
 check('排队pendingNamesRead','pendingNamesRead = true' in view and 'if pendingNamesRead { runReadNames() }' in view)
 check('探针不与读名字并发','!nameReader.isReading else { return }' in view)
 check('汇总成功x/16','成功 \\(ok)/16' in reader and 'namesSummary = WonderLanternLutNameReader.summary(results)' in view)

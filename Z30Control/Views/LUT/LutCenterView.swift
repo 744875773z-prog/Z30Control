@@ -124,8 +124,20 @@ public final class LutLibraryStore: ObservableObject {
     public func importFile(from url: URL, kind: String, index: Int, displayName: String? = nil) -> Bool {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else { return false }
-        return importData(data, fileName: url.lastPathComponent, kind: kind, index: index, displayName: displayName)
+        let prefix = kind == "photo" ? String(format: "LUT%02d", index) : String(format: "B%02d", index)
+        let stored = prefix + "_" + url.lastPathComponent
+        let dest = libraryDir.appendingPathComponent(stored)
+        do {
+            if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
+            try FileManager.default.copyItem(at: url, to: dest)
+        } catch { return false }
+        let size = (try? FileManager.default.attributesOfItem(atPath: dest.path)[.size] as? NSNumber)?.int64Value ?? 0
+        var record = kind == "photo" ? photoSlots[index - 1] : cloudSlots[index - 1]
+        record.fileName = stored
+        record.fileSize = size
+        record.name = displayName ?? (url.lastPathComponent as NSString).deletingPathExtension
+        update(record)
+        return true
     }
     @discardableResult
     public func importData(_ data: Data, fileName: String, kind: String, index: Int, displayName: String? = nil) -> Bool {
@@ -242,9 +254,6 @@ public struct LutCenterView: View {
             }
             .sheet(item: $selectedSlot) { slot in
                 LutSlotDetailView(slot: slot)
-            }
-            .alert(item: Binding(get: { message.map { LutMessage(text: $0) } }, set: { _ in message = nil })) { item in
-                Alert(title: Text("LUT"), message: Text(item.text), dismissButton: .default(Text("知道了")))
             }
             .onAppear {
                 if probeReport.isEmpty { probeReport = store.lastCameraScan?.deepReport ?? "" }
@@ -707,7 +716,6 @@ private struct LutSlotDetailView: View {
     @ObservedObject var usb = UsbCameraManager.shared
     @ObservedObject var uploader = WonderLanternLutUploader.shared
     @Environment(\.presentationMode) var presentationMode
-    @State private var showPicker = false
     @State private var message: String?
     @State private var showUploadConfirm = false
     @State private var uploadProgress: Double = 0
@@ -732,11 +740,20 @@ private struct LutSlotDetailView: View {
                     .textFieldStyle(RoundedBorderTextFieldStyle())
                 Text(slot.fileName == nil ? "还没有文件" : "文件：\(slot.fileName ?? "")")
                     .font(.system(size: 13)).foregroundColor(NikonTheme.textSecondary)
-                Button(slot.kind == "photo" ? "导入 .cube / .YF4" : "导入 .NP3 / .YF4") { showPicker = true }
+                Button(slot.kind == "photo" ? "导入 .cube / .YF4" : "导入 .NP3 / .YF4") { presentPicker() }
                     .font(.system(size: 15, weight: .bold)).foregroundColor(.white)
                     .frame(maxWidth: .infinity).frame(height: 46)
                     .background(NikonTheme.accentBlue).cornerRadius(12)
                     .disabled(uploader.isUploading)
+                if let message = message {
+                    Text(message)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(NikonTheme.accentBlue)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(NikonTheme.accentBlueLight)
+                        .cornerRadius(10)
+                }
 
                 if slot.kind == "photo" {
                     if uploader.isUploading {
@@ -806,16 +823,6 @@ private struct LutSlotDetailView: View {
                         .disabled(uploader.isUploading)
                 }
             }
-            .sheet(isPresented: $showPicker) {
-                DocumentPicker { url in
-                    if store.importFile(from: url, kind: slot.kind, index: slot.index) {
-                        slot = slot.kind == "photo" ? store.photoSlots[slot.index - 1] : store.cloudSlots[slot.index - 1]
-                        message = "已导入并保存到本机 LUTLibrary。"
-                    } else {
-                        message = "导入失败，文件可能读不了。"
-                    }
-                }
-            }
             .actionSheet(isPresented: $showUploadConfirm) {
                 ActionSheet(
                     title: Text(String(format: "覆盖相机 LUT%02d.YF4？", slot.index)),
@@ -826,8 +833,26 @@ private struct LutSlotDetailView: View {
                     ]
                 )
             }
-            .alert(item: Binding(get: { message.map { LutMessage(text: $0) } }, set: { _ in message = nil })) { item in
-                Alert(title: Text("LUT"), message: Text(item.text), dismissButton: .default(Text("知道了")))
+        }
+    }
+
+    private func presentPicker() {
+        message = "正在打开文件选择…"
+        LutDocumentPickerPresenter.shared.present { url in
+            DispatchQueue.main.async {
+                guard let url = url else { message = nil; return }
+                message = "正在导入 \(url.lastPathComponent)…"
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let ok = store.importFile(from: url, kind: slot.kind, index: slot.index)
+                    DispatchQueue.main.async {
+                        if ok {
+                            slot = slot.kind == "photo" ? store.photoSlots[slot.index - 1] : store.cloudSlots[slot.index - 1]
+                            message = "已导入 \(url.lastPathComponent)，点下面绿色按钮上传。"
+                        } else {
+                            message = "导入失败，文件可能读不了，请重试。"
+                        }
+                    }
+                }
             }
         }
     }
@@ -855,22 +880,37 @@ private struct LutSlotDetailView: View {
     }
 }
 
-private struct DocumentPicker: UIViewControllerRepresentable {
-    let onPick: (URL) -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+/// UIKit 直呈文件选择器：槽位详情本身是 sheet，里面再套 SwiftUI .sheet 会无反应，
+/// 所以从最顶层 VC 直接 present UIDocumentPickerViewController。
+private final class LutDocumentPickerPresenter: NSObject, UIDocumentPickerDelegate {
+    static let shared = LutDocumentPickerPresenter()
+    private var onPick: ((URL?) -> Void)?
+
+    func present(onPick: @escaping (URL?) -> Void) {
+        self.onPick = onPick
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.data], asCopy: true)
-        picker.delegate = context.coordinator
+        picker.delegate = self
         picker.allowsMultipleSelection = false
-        return picker
+        guard let top = Self.topViewController() else { onPick(nil); return }
+        top.present(picker, animated: true, completion: nil)
     }
-    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPick: (URL) -> Void
-        init(onPick: @escaping (URL) -> Void) { self.onPick = onPick }
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            if let url = urls.first { onPick(url) }
-        }
+
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap { $0.windows }.first { $0.isKeyWindow } ?? scenes.first?.windows.first
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController { top = presented }
+        return top
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        let cb = onPick; onPick = nil
+        cb?(urls.first)
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        let cb = onPick; onPick = nil
+        cb?(nil)
     }
 }
 
