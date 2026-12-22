@@ -570,9 +570,23 @@ public struct LutCenterView: View {
 private struct LutSlotDetailView: View {
     @State var slot: LutSlotRecord
     @ObservedObject var store = LutLibraryStore.shared
+    @ObservedObject var usb = UsbCameraManager.shared
+    @ObservedObject var uploader = WonderLanternLutUploader.shared
     @Environment(\.presentationMode) var presentationMode
     @State private var showPicker = false
     @State private var message: String?
+    @State private var uploadProgress: Double = 0
+    @State private var uploadText: String = ""
+
+    private var localFileURL: URL? {
+        guard let fileName = slot.fileName else { return nil }
+        return store.libraryDir.appendingPathComponent(fileName)
+    }
+
+    private var canUploadYf4: Bool {
+        guard slot.kind == "photo", let url = localFileURL else { return false }
+        return url.pathExtension.uppercased() == "YF4"
+    }
 
     var body: some View {
         NavigationView {
@@ -587,6 +601,46 @@ private struct LutSlotDetailView: View {
                     .font(.system(size: 15, weight: .bold)).foregroundColor(.white)
                     .frame(maxWidth: .infinity).frame(height: 46)
                     .background(NikonTheme.accentBlue).cornerRadius(12)
+                    .disabled(uploader.isUploading)
+
+                if slot.kind == "photo" {
+                    if uploader.isUploading {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ProgressView(value: uploadProgress)
+                                .accentColor(NikonTheme.accentBlue)
+                            HStack {
+                                Text(uploadText.isEmpty ? "正在上传…" : uploadText)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(NikonTheme.textSecondary)
+                                Spacer()
+                                Button("取消") { uploader.cancel() }
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(.red)
+                            }
+                        }
+                        .padding(12)
+                        .background(NikonTheme.accentBlueLight)
+                        .cornerRadius(12)
+                    } else {
+                        Button(action: startUsbUpload) {
+                            Text(String(format: "USB 上传到相机 LUT%02d.YF4", slot.index))
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity).frame(height: 46)
+                                .background(canUploadYf4 && usb.isUsbConnected ? Color.green : Color.gray.opacity(0.45))
+                                .cornerRadius(12)
+                        }
+                        .disabled(!canUploadYf4 || !usb.isUsbConnected)
+                    }
+                    if !usb.isUsbConnected {
+                        Text("需先用 USB 线连接尼康 Z30。")
+                            .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
+                    } else if !canUploadYf4 {
+                        Text("请先导入 .YF4 文件（相机端仅识别转换后的 .YF4，不认原始 .cube）。")
+                            .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
+                    }
+                }
+
                 Button("保存名字") {
                     store.update(slot)
                     presentationMode.wrappedValue.dismiss()
@@ -594,13 +648,15 @@ private struct LutSlotDetailView: View {
                 .font(.system(size: 15, weight: .bold)).foregroundColor(NikonTheme.accentBlue)
                 .frame(maxWidth: .infinity).frame(height: 46)
                 .background(NikonTheme.accentBlueLight).cornerRadius(12)
+                .disabled(uploader.isUploading)
                 Button("清空本机记录") {
                     slot.name = ""; slot.fileName = nil; slot.fileSize = nil
                     store.update(slot)
                     presentationMode.wrappedValue.dismiss()
                 }
                 .foregroundColor(.red)
-                Text("这里只记本机槽位和文件，不会改相机。直连上传待探针验证。")
+                .disabled(uploader.isUploading)
+                Text("USB 上传走 Wonder Lantern 私有 ptp-xfer 通道（0x9FF2–0x9FF5），需相机端加载带 --ptp-xfer 的 WL.PATCH。传完带 CRC-32 校验并自动替换。")
                     .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
                 Spacer()
             }
@@ -610,6 +666,7 @@ private struct LutSlotDetailView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") { presentationMode.wrappedValue.dismiss() }
+                        .disabled(uploader.isUploading)
                 }
             }
             .sheet(isPresented: $showPicker) {
@@ -626,6 +683,28 @@ private struct LutSlotDetailView: View {
                 Alert(title: Text("LUT"), message: Text(item.text), dismissButton: .default(Text("知道了")))
             }
         }
+    }
+
+    private func startUsbUpload() {
+        guard let url = localFileURL else { return }
+        uploadProgress = 0
+        uploadText = "准备上传…"
+        uploader.uploadYf4(
+            fileURL: url,
+            slot: slot.index,
+            onProgress: { pct, text in
+                uploadProgress = pct
+                uploadText = text
+            },
+            completion: { result in
+                switch result {
+                case .success(let msg):
+                    message = msg
+                case .failure(let err):
+                    message = err.localizedDescription
+                }
+            }
+        )
     }
 }
 

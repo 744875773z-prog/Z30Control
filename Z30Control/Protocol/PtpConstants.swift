@@ -63,6 +63,12 @@ public enum PtpOperationCode: UInt16 {
     case nikonMfDrive            = 0x9204 // 手动对焦微调驱动
     case nikonDeviceReady        = 0x90C8 // 检查相机是否就绪
     case nikonAfDrive            = 0x90C1 // 自动对焦驱动
+
+    // Wonder Lantern Z30 私有 ptp_xfer 文件写入通道（需卡上 WL.PATCH 开启 --ptp-xfer）
+    case wlBeginWrite            = 0x9FF2 // (target_id, total_size, expected_crc32)
+    case wlWriteChunk            = 0x9FF3 // (offset) + host -> camera 数据
+    case wlCommitWrite           = 0x9FF4 // () 校验通过后原子替换目标文件
+    case wlAbortWrite            = 0x9FF5 // () 取消并清理临时文件
 }
 
 /// PTP 事件代码 (Event Codes)
