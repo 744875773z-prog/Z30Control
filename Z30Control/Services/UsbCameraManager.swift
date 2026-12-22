@@ -578,6 +578,11 @@ public final class UsbCameraManager: NSObject, ObservableObject,
     /// - 数据容器后跟响应包：顺手把响应码也读出来
     /// v1.0.5：实测证明数据根本不在第二个参数里（GetDevicePropValue 只回 12 字节
     /// 响应包 0x2001，取景每帧也只有 12B）。改走 extractPTPData，两个参数都看。
+    /// v1.0.44 深探针只读入口：暴露原始数据阶段命令（调用方只许用只读操作码）。
+    public func sendReadOnlyPTPDataCommand(opCode: UInt16, params: [UInt32] = [], completion: @escaping (Data?, UInt16?, String) -> Void) {
+        sendPTPDataCommand(opCode: opCode, params: params, completion: completion)
+    }
+
     private func sendPTPDataCommand(opCode: UInt16, params: [UInt32] = [], completion: @escaping (Data?, UInt16?, String) -> Void) {
         guard let camera = activeCamera, isUsbConnected else {
             completion(nil, nil, "未连接相机")

@@ -740,15 +740,17 @@ public final class MediaSyncService: ObservableObject {
     }
 }
 
-// MARK: - LUT 直连探针（只读，v1.0.42 起，v1.0.43 结构化结果）
+// MARK: - LUT 深探针（只读，v1.0.44）
 
-/// 一次只读探针的结构化结果：界面靠它填充槽位状态，不再只弹一段报告。
+/// 一次只读深探针的结构化结果：界面靠 filenames 填充槽位，靠 deepReport 展示详情。
 public struct LutProbeResult {
     public var transport: String          // "USB" / "Wi-Fi" / ""
     public var objectCount: Int
     public var filenames: [String]
     public var errorMessage: String?
+    public var deepReport: String = ""
     public var report: String {
+        if !deepReport.isEmpty { return deepReport }
         if let errorMessage = errorMessage { return errorMessage }
         let upper = filenames.map { $0.uppercased() }
         let yf4 = upper.filter { $0.hasSuffix(".YF4") }
@@ -757,7 +759,7 @@ public struct LutProbeResult {
         lines.append("文件夹名：\(folders.isEmpty ? "没看到 Z30/LUT/NP3/DCIM" : folders.joined(separator: "、"))")
         lines.append(".YF4 文件：\(yf4.isEmpty ? "没看到" : yf4.prefix(20).joined(separator: "、"))")
         if yf4.isEmpty && folders.isEmpty {
-            lines.append("结论：PTP 目前只露照片对象，直连上传还不能承诺；下一版再试指定父目录写入。")
+            lines.append("结论：标准 PTP 枚举不露 Z30 文件夹；下一步需写入测试或 WonderLantern 侧支持。")
         } else {
             lines.append("结论：PTP 能看到相关对象，下一版可做小文件写入验证。")
         }
@@ -765,19 +767,440 @@ public struct LutProbeResult {
     }
 }
 
+private struct DeepProbeObject {
+    var handle: UInt32
+    var storageID: UInt32
+    var format: UInt16
+    var protection: UInt16
+    var compressedSize: UInt32
+    var parentObject: UInt32
+    var associationType: UInt16
+    var associationDesc: UInt32
+    var filename: String
+    var captureDate: String
+    var modificationDate: String
+    var isFolder: Bool { format == 0x3001 || associationType != 0 }
+}
+
+/// v1.0.44 深探针执行器。只发只读操作码：
+/// GetDeviceInfo 0x1001 / GetStorageIDs 0x1004 / GetStorageInfo 0x1005 /
+/// GetObjectHandles 0x1007 / GetObjectInfo 0x1008。
+/// 绝不上传、删除或写相机。PTP 单事务，全部串行。
+private final class DeepLutProbeRunner {
+    typealias RawCommand = (UInt16, [UInt32], @escaping (Data?, UInt16?, String) -> Void) -> Void
+
+    private let transport: String
+    private let raw: RawCommand
+    private var completion: ((LutProbeResult) -> Void)?
+
+    private var deviceLines: [String] = []
+    private var storageLines: [String] = []
+    private var variantLines: [String] = []
+    private var walkLines: [String] = []
+    private var storageIDs: [UInt32] = []
+    private var orderedHandles: [UInt32] = []
+    private var seenHandles = Set<UInt32>()
+    private var handleStorage: [UInt32: UInt32] = [:]
+    private var objects: [UInt32: DeepProbeObject] = [:]
+    private var infoReads = 0
+    private var infoTruncated = false
+    private var folderQueue: [DeepProbeObject] = []
+    private var queuedFolders = Set<UInt32>()
+    private var visitedFolders = Set<UInt32>()
+
+    init(transport: String, raw: @escaping RawCommand) {
+        self.transport = transport
+        self.raw = raw
+    }
+
+    func start(completion: @escaping (LutProbeResult) -> Void) {
+        self.completion = completion
+        readDeviceInfo { [weak self] in
+            self?.readStorageIDs()
+        }
+    }
+
+    // MARK: 步骤 1：GetDeviceInfo
+    private func readDeviceInfo(done: @escaping () -> Void) {
+        raw(0x1001, []) { [weak self] data, code, diag in
+            guard let self = self else { done(); return }
+            self.deviceLines.append("GetDeviceInfo 0x1001：响应 \(Self.codeText(code))，数据 \(data?.count ?? 0) 字节（\(diag)）")
+            if let data = data, let parsed = Self.parseDeviceInfo(data) {
+                self.deviceLines.append(contentsOf: parsed)
+            } else {
+                self.deviceLines.append("DeviceInfo 数据集解析失败（可能为空或布局不同）。")
+            }
+            done()
+        }
+    }
+
+    // MARK: 步骤 2：GetStorageIDs + GetStorageInfo
+    private func readStorageIDs() {
+        raw(0x1004, []) { [weak self] data, code, diag in
+            guard let self = self else { return }
+            self.storageIDs = data.map { Self.parseUInt32Array($0) } ?? []
+            self.storageLines.append("GetStorageIDs 0x1004：响应 \(Self.codeText(code))，存储 \(self.storageIDs.count) 个：\(self.storageIDs.map { Self.hex32($0) }.joined(separator: "、"))（\(diag)）")
+            self.readStorageInfos(index: 0)
+        }
+    }
+
+    private func readStorageInfos(index: Int) {
+        guard index < storageIDs.count else { runVariants(); return }
+        let storage = storageIDs[index]
+        raw(0x1005, [storage]) { [weak self] data, code, diag in
+            guard let self = self else { return }
+            var line = "GetStorageInfo \(Self.hex32(storage))：响应 \(Self.codeText(code))，数据 \(data?.count ?? 0) 字节"
+            if let data = data, let info = Self.parseStorageInfo(data) { line += "；\(info)" }
+            line += "（\(diag)）"
+            self.storageLines.append(line)
+            self.readStorageInfos(index: index + 1)
+        }
+    }
+
+    // MARK: 步骤 3：GetObjectHandles 四种变体（每存储）
+    private func runVariants() {
+        var tasks: [(storage: UInt32, format: UInt32, parent: UInt32)] = []
+        for storage in storageIDs {
+            tasks.append((storage, 0, 0))
+            tasks.append((storage, 0, 0xFFFFFFFF))
+            tasks.append((storage, 0x3001, 0))
+            tasks.append((storage, 0x3001, 0xFFFFFFFF))
+        }
+        if tasks.isEmpty {
+            variantLines.append("没有可枚举的存储，跳过 GetObjectHandles 变体。")
+            finish()
+            return
+        }
+        runVariant(tasks: tasks, index: 0)
+    }
+
+    private func runVariant(tasks: [(storage: UInt32, format: UInt32, parent: UInt32)], index: Int) {
+        guard index < tasks.count else {
+            readObjectInfos(handles: orderedHandles, index: 0) { [weak self] in
+                guard let self = self else { return }
+                self.enqueueFolders(from: Array(self.objects.values))
+                self.walkFolders()
+            }
+            return
+        }
+        let task = tasks[index]
+        raw(0x1007, [task.storage, task.format, task.parent]) { [weak self] data, code, diag in
+            guard let self = self else { return }
+            let handles = data.map { Self.parseUInt32Array($0) } ?? []
+            let newCount = handles.filter { !self.seenHandles.contains($0) }.count
+            for handle in handles { self.remember(handle: handle, storage: task.storage) }
+            self.variantLines.append("GetObjectHandles storage=\(Self.hex32(task.storage)) format=\(Self.hex32(task.format)) parent=\(Self.hex32(task.parent))：响应 \(Self.codeText(code))，句柄 \(handles.count) 个（新增 \(newCount)）（\(diag)）")
+            self.runVariant(tasks: tasks, index: index + 1)
+        }
+    }
+
+    private func remember(handle: UInt32, storage: UInt32) {
+        if handleStorage[handle] == nil { handleStorage[handle] = storage }
+        if !seenHandles.contains(handle) {
+            seenHandles.insert(handle)
+            orderedHandles.append(handle)
+        }
+    }
+
+    // MARK: 步骤 4：逐个 GetObjectInfo（总上限 2000）
+    private func readObjectInfos(handles: [UInt32], index: Int, done: @escaping () -> Void) {
+        guard index < handles.count else { done(); return }
+        let handle = handles[index]
+        if objects[handle] != nil {
+            readObjectInfos(handles: handles, index: index + 1, done: done)
+            return
+        }
+        guard infoReads < 2000 else {
+            infoTruncated = true
+            done()
+            return
+        }
+        infoReads += 1
+        raw(0x1008, [handle]) { [weak self] data, code, _ in
+            guard let self = self else { done(); return }
+            if let data = data, code == 0x2001 || code == nil,
+               let object = Self.parseObjectInfo(data, handle: handle,
+                                                 fallbackStorage: self.handleStorage[handle] ?? 0) {
+                self.objects[handle] = object
+            }
+            self.readObjectInfos(handles: handles, index: index + 1, done: done)
+        }
+    }
+
+    // MARK: 步骤 5：文件夹父目录遍历（最多 64 个文件夹）
+    private func enqueueFolders(from list: [DeepProbeObject]) {
+        for object in list where object.isFolder && !queuedFolders.contains(object.handle)
+            && !visitedFolders.contains(object.handle) {
+            queuedFolders.insert(object.handle)
+            folderQueue.append(object)
+        }
+    }
+
+    private func walkFolders() {
+        guard visitedFolders.count < 64, !folderQueue.isEmpty else {
+            if !folderQueue.isEmpty {
+                walkLines.append("文件夹遍历达到 64 个上限，剩余 \(folderQueue.count) 个未走。")
+            }
+            finish()
+            return
+        }
+        let folder = folderQueue.removeFirst()
+        queuedFolders.remove(folder.handle)
+        visitedFolders.insert(folder.handle)
+        let storage = folder.storageID != 0 ? folder.storageID : (handleStorage[folder.handle] ?? storageIDs.first ?? 0)
+        raw(0x1007, [storage, 0, folder.handle]) { [weak self] data, code, diag in
+            guard let self = self else { return }
+            let handles = data.map { Self.parseUInt32Array($0) } ?? []
+            let newHandles = handles.filter { !self.seenHandles.contains($0) }
+            for handle in handles { self.remember(handle: handle, storage: storage) }
+            self.walkLines.append("遍历文件夹 \(folder.filename) handle=\(Self.hex32(folder.handle)) parent=\(Self.hex32(folder.parentObject)) storage=\(Self.hex32(storage))：GetObjectHandles(format=0,parent=handle) 响应 \(Self.codeText(code))，子对象 \(handles.count) 个（新增 \(newHandles.count)）（\(diag)）")
+            self.readObjectInfos(handles: handles, index: 0) { [weak self] in
+                guard let self = self else { return }
+                self.enqueueFolders(from: handles.compactMap { self.objects[$0] })
+                self.walkFolders()
+            }
+        }
+    }
+
+    // MARK: 报告
+    private func finish() {
+        let sorted = objects.values.sorted { $0.handle < $1.handle }
+        let filenames = sorted.map { $0.filename }
+        let folders = sorted.filter { $0.isFolder }
+        let yf4 = sorted.filter { $0.filename.uppercased().hasSuffix(".YF4") }
+        let interesting = sorted.filter { object in
+            let upper = object.filename.uppercased()
+            return upper.contains("YF4") || upper.contains("Z30") || upper.contains("LUT")
+                || upper.contains("NP3") || upper.contains("DCIM")
+        }
+        let mediaExtensions: Set<String> = ["JPG", "JPEG", "NEF", "MOV", "MP4"]
+        let nonMedia = sorted.filter { object in
+            if object.isFolder { return false }
+            let ext = (object.filename as NSString).pathExtension.uppercased()
+            return !mediaExtensions.contains(ext)
+        }
+        var extCounts: [String: Int] = [:]
+        var formatCounts: [UInt16: Int] = [:]
+        for object in sorted {
+            let ext = (object.filename as NSString).pathExtension.uppercased()
+            extCounts[ext.isEmpty ? "(无扩展名)" : ext, default: 0] += 1
+            formatCounts[object.format, default: 0] += 1
+        }
+
+        var lines: [String] = []
+        lines.append("Z30Control LUT 深探针报告（只读）")
+        lines.append("传输：\(transport)；唯一句柄 \(orderedHandles.count) 个；ObjectInfo 成功解析 \(sorted.count) 个（读取 \(infoReads) 次，上限 2000\(infoTruncated ? "，已截断" : "")）。")
+        lines.append("")
+        lines.append("[DeviceInfo]")
+        lines.append(contentsOf: deviceLines)
+        lines.append("")
+        lines.append("[Storage]")
+        lines.append(contentsOf: storageLines)
+        lines.append("")
+        lines.append("[GetObjectHandles 变体]")
+        lines.append(contentsOf: variantLines)
+        lines.append("")
+        lines.append("[文件夹遍历]")
+        lines.append(contentsOf: walkLines.isEmpty ? ["没有发现 Association/文件夹对象，未能遍历父目录。"] : walkLines)
+        lines.append("")
+        lines.append("[对象概况]")
+        lines.append("扩展名统计：\(extCounts.sorted { $0.key < $1.key }.map { "\($0.key)×\($0.value)" }.joined(separator: "、"))")
+        lines.append("ObjectFormat 统计：\(formatCounts.sorted { $0.key < $1.key }.map { "\(Self.hex16($0.key))×\($0.value)" }.joined(separator: "、"))")
+        lines.append("文件夹/Association \(folders.count) 个：")
+        lines.append(contentsOf: folders.prefix(100).map { Self.objectLine($0) })
+        if folders.count > 100 { lines.append("…文件夹只列前 100 个。") }
+        lines.append("非 JPG/NEF/MOV/MP4 文件 \(nonMedia.count) 个：")
+        lines.append(contentsOf: nonMedia.prefix(100).map { Self.objectLine($0) })
+        if nonMedia.count > 100 { lines.append("…非媒体文件只列前 100 个。") }
+        lines.append("含 YF4/Z30/LUT/NP3/DCIM 的名字 \(interesting.count) 个：")
+        lines.append(contentsOf: interesting.prefix(100).map { Self.objectLine($0) })
+        if interesting.count > 100 { lines.append("…相关名字只列前 100 个。") }
+        lines.append("")
+        if !yf4.isEmpty {
+            lines.append("结论：PTP 能看到 .YF4（\(yf4.count) 个），槽位已按文件名填充；下一版可做小文件写入验证。")
+        } else if !folders.isEmpty {
+            lines.append("结论：PTP 能看到文件夹/Association，但本次枚举没看到 .YF4；下一步需写入测试或 WonderLantern 侧支持。")
+        } else {
+            lines.append("结论：标准 PTP 枚举不露 Z30 文件夹；下一步需写入测试或 WonderLantern 侧支持。")
+        }
+        lines.append("说明：本探针只读，未上传、未删除、未写相机。")
+
+        completion?(LutProbeResult(transport: transport, objectCount: orderedHandles.count,
+                                   filenames: filenames, errorMessage: nil,
+                                   deepReport: lines.joined(separator: "\n")))
+        completion = nil
+    }
+
+    private static func objectLine(_ object: DeepProbeObject) -> String {
+        var line = "- \(object.filename) handle=\(hex32(object.handle)) parent=\(hex32(object.parentObject)) storage=\(hex32(object.storageID)) format=\(hex16(object.format)) protection=\(object.protection) size=\(object.compressedSize) associationType=\(object.associationType) associationDesc=\(hex32(object.associationDesc))"
+        if !object.captureDate.isEmpty { line += " capture=\(object.captureDate)" }
+        if !object.modificationDate.isEmpty { line += " modified=\(object.modificationDate)" }
+        return line
+    }
+
+    // MARK: 解析工具
+    private static func hex16(_ value: UInt16) -> String { String(format: "0x%04X", value) }
+    private static func hex32(_ value: UInt32) -> String { String(format: "0x%08X", value) }
+    private static func codeText(_ code: UInt16?) -> String {
+        guard let code = code else { return "无响应码" }
+        return hex16(code) + (code == 0x2001 ? " OK" : "")
+    }
+    private static func u16(_ data: Data, _ offset: Int) -> UInt16? {
+        guard offset + 2 <= data.count else { return nil }
+        return UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
+    }
+    private static func u32(_ data: Data, _ offset: Int) -> UInt32? {
+        guard offset + 4 <= data.count else { return nil }
+        return UInt32(data[offset]) | (UInt32(data[offset + 1]) << 8)
+            | (UInt32(data[offset + 2]) << 16) | (UInt32(data[offset + 3]) << 24)
+    }
+    private static func u64(_ data: Data, _ offset: Int) -> UInt64? {
+        guard offset + 8 <= data.count else { return nil }
+        var value: UInt64 = 0
+        for i in 0..<8 { value |= UInt64(data[offset + i]) << (8 * i) }
+        return value
+    }
+    private static func ptpString(_ data: Data, _ offset: Int) -> (String, Int)? {
+        guard offset < data.count else { return nil }
+        let count = Int(data[offset])
+        if count == 0 { return ("", offset + 1) }
+        let bytes = count * 2
+        guard offset + 1 + bytes <= data.count else { return nil }
+        let raw = data.subdata(in: (offset + 1)..<(offset + 1 + bytes))
+        guard let text = String(data: raw, encoding: .utf16LittleEndian) else { return nil }
+        return (text.trimmingCharacters(in: .controlCharacters), offset + 1 + bytes)
+    }
+    private static func parseUInt32Array(_ data: Data) -> [UInt32] {
+        guard let count = u32(data, 0) else { return [] }
+        var result: [UInt32] = []
+        var offset = 4
+        for _ in 0..<count {
+            guard let value = u32(data, offset) else { break }
+            result.append(value)
+            offset += 4
+        }
+        return result
+    }
+    private static func parseUInt16Array(_ data: Data, _ offset: Int) -> ([UInt16], Int)? {
+        guard let count = u32(data, offset) else { return nil }
+        var result: [UInt16] = []
+        var cursor = offset + 4
+        for _ in 0..<count {
+            guard let value = u16(data, cursor) else { return nil }
+            result.append(value)
+            cursor += 2
+        }
+        return (result, cursor)
+    }
+
+    private static func parseDeviceInfo(_ data: Data) -> [String]? {
+        var cursor = 0
+        guard let standard = u16(data, cursor) else { return nil }
+        cursor += 2
+        guard let vendorID = u32(data, cursor) else { return nil }
+        cursor += 4
+        guard let vendorVersion = u16(data, cursor) else { return nil }
+        cursor += 2
+        guard let (vendorDesc, afterDesc) = ptpString(data, cursor) else { return nil }
+        cursor = afterDesc
+        guard let functionalMode = u16(data, cursor) else { return nil }
+        cursor += 2
+        guard let (operations, afterOps) = parseUInt16Array(data, cursor) else { return nil }
+        cursor = afterOps
+        var lines: [String] = []
+        lines.append("StandardVersion=\(hex16(standard)) VendorExtensionID=\(hex32(vendorID)) VendorExtensionVersion=\(hex16(vendorVersion)) FunctionalMode=\(functionalMode)")
+        if !vendorDesc.isEmpty { lines.append("VendorExtensionDesc：\(vendorDesc)") }
+        let wanted: [(UInt16, String)] = [
+            (0x100C, "SendObjectInfo"), (0x100D, "SendObject"),
+            (0x1007, "GetObjectHandles"), (0x1008, "GetObjectInfo"),
+            (0x100B, "DeleteObject")
+        ]
+        lines.append("支持操作 \(operations.count) 个；关键操作：" + wanted.map {
+            "\($0.1) \(hex16($0.0))=\(operations.contains($0.0) ? "支持" : "未列出")"
+        }.joined(separator: "；"))
+        let vendorOps = operations.filter { $0 >= 0x9000 && $0 <= 0x9FFF }.sorted()
+        lines.append("厂商操作 0x90xx/0x92xx 等（0x9000–0x9FFF）共 \(vendorOps.count) 个：" +
+            vendorOps.prefix(80).map { hex16($0) }.joined(separator: "、") +
+            (vendorOps.count > 80 ? "…（只列前 80 个）" : ""))
+        // 后续数组与字符串尽力解析，失败不影响操作码结论。
+        let arrayNames = ["EventsSupported", "DevicePropertiesSupported", "CaptureFormats", "ImageFormats"]
+        for name in arrayNames {
+            guard let (values, next) = parseUInt16Array(data, cursor) else { return lines }
+            lines.append("\(name)：\(values.count) 个")
+            cursor = next
+        }
+        for name in ["Manufacturer", "Model", "DeviceVersion", "SerialNumber"] {
+            guard let (value, next) = ptpString(data, cursor) else { return lines }
+            if !value.isEmpty { lines.append("\(name)：\(value)") }
+            cursor = next
+        }
+        return lines
+    }
+
+    private static func parseStorageInfo(_ data: Data) -> String? {
+        guard data.count >= 26,
+              let storageType = u16(data, 0), let filesystemType = u16(data, 2),
+              let access = u16(data, 4), let maxCapacity = u64(data, 6),
+              let freeBytes = u64(data, 14), let freeImages = u32(data, 22) else { return nil }
+        var parts = ["StorageType=\(storageType)", "FilesystemType=\(filesystemType)",
+                     "AccessCapability=\(access)", "MaxCapacity=\(maxCapacity)",
+                     "FreeSpaceInBytes=\(freeBytes)", "FreeSpaceInImages=\(freeImages)"]
+        var cursor = 26
+        if let (desc, next) = ptpString(data, cursor) {
+            if !desc.isEmpty { parts.append("StorageDescription=\(desc)") }
+            cursor = next
+            if let (label, _) = ptpString(data, cursor), !label.isEmpty {
+                parts.append("VolumeLabel=\(label)")
+            }
+        }
+        return parts.joined(separator: "，")
+    }
+
+    private static func parseObjectInfo(_ data: Data, handle: UInt32, fallbackStorage: UInt32) -> DeepProbeObject? {
+        // 标准布局：52 字节固定头 + 文件名/日期字符串。
+        if data.count >= 53,
+           let storage = u32(data, 0), let format = u16(data, 4),
+           let protection = u16(data, 6), let size = u32(data, 8),
+           let parent = u32(data, 38), let associationType = u16(data, 42),
+           let associationDesc = u32(data, 44),
+           let (filename, afterName) = ptpString(data, 52), !filename.isEmpty {
+            var capture = ""
+            var modified = ""
+            if let (value, next) = ptpString(data, afterName) {
+                capture = value
+                if let (value2, _) = ptpString(data, next) { modified = value2 }
+            }
+            return DeepProbeObject(handle: handle, storageID: storage, format: format,
+                                   protection: protection, compressedSize: size,
+                                   parentObject: parent, associationType: associationType,
+                                   associationDesc: associationDesc, filename: filename,
+                                   captureDate: capture, modificationDate: modified)
+        }
+        // 模拟器简化布局兼容：格式 U32 在偏移 4，文件名在偏移 14。
+        if data.count >= 15, let format32 = u32(data, 4),
+           let protection = u16(data, 8), let size = u32(data, 10),
+           let (filename, _) = ptpString(data, 14), !filename.isEmpty {
+            return DeepProbeObject(handle: handle, storageID: fallbackStorage,
+                                   format: UInt16(format32 & 0xFFFF), protection: protection,
+                                   compressedSize: size, parentObject: 0,
+                                   associationType: 0, associationDesc: 0,
+                                   filename: filename, captureDate: "", modificationDate: "")
+        }
+        return nil
+    }
+}
+
 extension MediaSyncService {
-    /// 只读枚举相机对象名，看看 PTP 能不能看见 Z30/LUT、Z30/NP3 或 .YF4。
-    /// 不上传、不删除、不改相机任何东西。最多查 2000 个对象。
+    /// v1.0.44 深探针：DeviceInfo + 全部存储 + 四种 GetObjectHandles 变体 +
+    /// Association 父目录遍历。只读，不上传、不删除、不写相机。
     public func probeLutFoldersStructured(completion: @escaping (LutProbeResult) -> Void) {
         if UsbCameraManager.shared.isUsbConnected {
-            UsbCameraManager.shared.fetchCardItemsViaPTP(limit: 2000) { entries in
-                if entries.isEmpty {
-                    completion(LutProbeResult(transport: "USB", objectCount: 0, filenames: [],
-                        errorMessage: "USB 已连接，但没读到任何对象（卡为空或 PTP 枚举失败）。"))
-                } else {
-                    completion(LutProbeResult(transport: "USB", objectCount: entries.count,
-                        filenames: entries.map { $0.filename }, errorMessage: nil))
-                }
+            let runner = DeepLutProbeRunner(transport: "USB") { opCode, params, done in
+                UsbCameraManager.shared.sendReadOnlyPTPDataCommand(opCode: opCode, params: params, completion: done)
+            }
+            runner.start { result in
+                completion(result)
+                _ = runner
             }
             return
         }
@@ -786,39 +1209,20 @@ extension MediaSyncService {
                 errorMessage: "还没连相机。先用 USB-C 或 Wi-Fi 热点连上，再点读取。"))
             return
         }
-        ptpClient.getStorageIDs { [weak self] ids in
-            guard let self = self, let storage = ids.first else {
-                completion(LutProbeResult(transport: "Wi-Fi", objectCount: 0, filenames: [],
-                    errorMessage: "Wi-Fi 已连，但读不到存储卡。"))
-                return
+        let client = ptpClient
+        let runner = DeepLutProbeRunner(transport: "Wi-Fi") { opCode, params, done in
+            client.sendDataRequest(opCode: opCode, params: params) { data, code in
+                done(data, code, "PTP/IP 数据 \(data?.count ?? 0) 字节")
             }
-            self.ptpClient.getObjectHandles(storageID: storage) { handles in
-                guard !handles.isEmpty else {
-                    completion(LutProbeResult(transport: "Wi-Fi", objectCount: 0, filenames: [],
-                        errorMessage: "Wi-Fi 已连，但没读到任何对象（卡为空或 PTP 枚举失败）。"))
-                    return
-                }
-                let capped = Array(handles.prefix(2000))
-                self.probeWifi(handles: capped, index: 0, names: []) { names in
-                    completion(LutProbeResult(transport: "Wi-Fi", objectCount: names.count,
-                        filenames: names, errorMessage: nil))
-                }
-            }
+        }
+        runner.start { result in
+            completion(result)
+            _ = runner
         }
     }
 
     /// 旧接口保留：只回报告字符串。
     public func probeLutFolders(completion: @escaping (String) -> Void) {
         probeLutFoldersStructured { completion($0.report) }
-    }
-
-    private func probeWifi(handles: [UInt32], index: Int, names: [String], done: @escaping ([String]) -> Void) {
-        guard index < handles.count else { done(names); return }
-        ptpClient.getObjectInfo(handle: handles[index]) { [weak self] info in
-            guard let self = self else { done(names); return }
-            var next = names
-            if let info = info { next.append(info.filename) }
-            self.probeWifi(handles: handles, index: index + 1, names: next, done: done)
-        }
     }
 }

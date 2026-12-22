@@ -18,6 +18,7 @@ public struct LutCameraScan: Codable {
     public var objectCount: Int = 0
     public var transport: String = ""
     public var scannedAt: Date = Date()
+    public var deepReport: String?
     /// PTP 有没有露出任何 .YF4；没露时槽位是“未知”，不能报空槽位。
     public var ptpVisible: Bool { !photoFiles.isEmpty || !cloudFiles.isEmpty }
 }
@@ -49,7 +50,7 @@ public final class LutLibraryStore: ObservableObject {
     /// 把一次探针结果解析成相机槽位状态并持久化。只认 LUT01–16 / LUT1–9 与 B01–16 / B1–9，
     /// 不认 C1–9，避免和机身滤镜槽位混淆。本机导入记录不在这里动。
     public func applyCameraScan(_ result: LutProbeResult) {
-        var scan = LutCameraScan(objectCount: result.objectCount, transport: result.transport, scannedAt: Date())
+        var scan = LutCameraScan(objectCount: result.objectCount, transport: result.transport, scannedAt: Date(), deepReport: result.deepReport.isEmpty ? nil : result.deepReport)
         for name in result.filenames {
             let base = (name as NSString).lastPathComponent.uppercased()
             if let index = Self.slotIndex(base, prefix: "LUT") {
@@ -144,6 +145,9 @@ public struct LutCenterView: View {
     @State private var search = ""
     @State private var targetCloudSlot = 1
     @State private var downloadingPath: String?
+    @State private var probeReport: String = ""
+    @State private var showProbeDetail = false
+    @State private var copiedReport = false
 
     private let photoPresets = [
         "富士 NC 经典负片", "富士 CC 经典正片", "富士 NN 怀旧负片", "富士 REALA ACE",
@@ -188,6 +192,7 @@ public struct LutCenterView: View {
                 }
             }
             .sheet(isPresented: $showPictCtrl) { PictCtrlView() }
+            .sheet(isPresented: $showProbeDetail) { probeDetailSheet }
             .sheet(item: $selectedSlot) { slot in
                 LutSlotDetailView(slot: slot)
             }
@@ -195,6 +200,7 @@ public struct LutCenterView: View {
                 Alert(title: Text("LUT"), message: Text(item.text), dismissButton: .default(Text("知道了")))
             }
             .onAppear {
+                if probeReport.isEmpty { probeReport = store.lastCameraScan?.deepReport ?? "" }
                 scanIsLive = false
                 autoProbeArmed = true
                 autoProbeIfConnected()
@@ -220,7 +226,7 @@ public struct LutCenterView: View {
                 if scan.ptpVisible {
                     return "读取完成：照片 \(scan.photoFiles.count)/16，云创 \(scan.cloudFiles.count)/16"
                 }
-                return "已连接 \(transportLabel)，但 PTP 没露 Z30/LUT 文件（只看到 \(scan.objectCount) 个照片对象）"
+                return "已连接 \(transportLabel)，标准 PTP 枚举没露 Z30 文件夹（唯一句柄 \(scan.objectCount) 个，点探针详情）"
             }
             return "已连接 \(transportLabel)，点右边读取相机 LUT"
         }
@@ -243,8 +249,12 @@ public struct LutCenterView: View {
                 Text(statusTitle)
                     .font(.system(size: 13, weight: .bold)).foregroundColor(NikonTheme.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("只读枚举，不上传、不删除")
+                Text("只读深探针，不上传、不删除")
                     .font(.system(size: 11)).foregroundColor(NikonTheme.textTertiary)
+                if !probeReport.isEmpty {
+                    Button("探针详情") { showProbeDetail = true }
+                        .font(.system(size: 12, weight: .bold)).foregroundColor(NikonTheme.accentBlue)
+                }
             }
             Spacer(minLength: 6)
             Button(probeRunning ? "读取中…" : "读取相机 LUT") { runProbe() }
@@ -257,6 +267,29 @@ public struct LutCenterView: View {
         .padding(12)
         .background(NikonTheme.surfaceCard).cornerRadius(14)
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(NikonTheme.borderDim, lineWidth: 1))
+    }
+
+    /// 探针详情：纯文本报告，可复制或截图。TextEditor 在 iOS 14 可用。
+    private var probeDetailSheet: some View {
+        NavigationView {
+            VStack(alignment: .leading, spacing: 12) {
+                TextEditor(text: .constant(probeReport.isEmpty ? "还没有探针报告。连上相机后点「读取相机 LUT」。" : probeReport))
+                    .font(.system(size: 12, design: .monospaced))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Button(copiedReport ? "已复制" : "复制探针报告") {
+                    UIPasteboard.general.string = probeReport
+                    copiedReport = true
+                }
+                .font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+                .frame(maxWidth: .infinity).frame(height: 46)
+                .background(NikonTheme.accentBlue).cornerRadius(12)
+                .disabled(probeReport.isEmpty)
+            }
+            .padding(18)
+            .background(NikonTheme.bgPure.ignoresSafeArea())
+            .navigationTitle("探针详情")
+            .navigationBarTitleDisplayMode(.inline)
+        }
     }
 
     private func autoProbeIfConnected() {
@@ -296,7 +329,7 @@ public struct LutCenterView: View {
                         .buttonStyle(PlainButtonStyle())
                     }
                 }
-                Text("顶部「读取相机 LUT」只列相机对象名，不上传、不删除。确认 PTP 能看见 Z30/LUT 或 Z30/NP3 后，下一版再做真上传。")
+                Text("顶部「读取相机 LUT」做只读深探针：查支持操作、全部存储、四种枚举变体和文件夹父目录。详情可复制发给 Madao。")
                     .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
                 Button("机身滤镜 C1–C9") { showPictCtrl = true }
                     .font(.system(size: 15, weight: .bold)).foregroundColor(NikonTheme.accentBlue)
@@ -436,6 +469,8 @@ public struct LutCenterView: View {
                     scanIsLive = false
                 } else {
                     store.applyCameraScan(result)
+                    probeReport = result.report
+                    copiedReport = false
                     scanIsLive = true
                 }
             }

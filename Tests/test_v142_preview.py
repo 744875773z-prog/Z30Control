@@ -1,4 +1,4 @@
-"""v1.0.43 预览版：纯图标底栏、珍珠白 Z 图标、LUT 中心、图库编辑与合成。"""
+"""v1.0.44 预览版：纯图标底栏、珍珠白 Z 图标、LUT 中心、图库编辑与合成。"""
 import os, struct
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def read(rel): return open(os.path.join(ROOT,rel),encoding='utf-8').read()
@@ -34,7 +34,7 @@ icon=os.path.join(ROOT,'Z30Control/Resources/Assets.xcassets/AppIcon.appiconset/
 data=open(icon,'rb').read()
 w,h=struct.unpack('>II',data[16:24])
 check('图标1024x1024', (w,h)==(1024,1024))
-check('版本1.0.43/build44双处','MARKETING_VERSION: 1.0.43' in yml and 'CURRENT_PROJECT_VERSION: 44' in yml and '<string>1.0.43</string>' in plist and '<string>44</string>' in plist)
+check('版本1.0.44/build45双处','MARKETING_VERSION: 1.0.44' in yml and 'CURRENT_PROJECT_VERSION: 45' in yml and '<string>1.0.44</string>' in plist and '<string>45</string>' in plist)
 check('project.yml无info块',not any(ln.strip().startswith('info:') for ln in yml.splitlines() if not ln.strip().startswith('#')))
 print(f"\n{len(fails)} failures")
 raise SystemExit(1 if fails else 0)
