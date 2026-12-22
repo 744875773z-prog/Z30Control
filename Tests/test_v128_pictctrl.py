@@ -233,9 +233,9 @@ for rel in NEW_FILES:
 # ---------------------------------------------------------------- 8. 版本 + 入口 + NP3 不动
 YML = read("project.yml")
 PLIST = read("Z30Control/Info.plist")
-check("版本 1.0.52 / build 53 两处一致",
-      "MARKETING_VERSION: 1.0.52" in YML and "CURRENT_PROJECT_VERSION: 53" in YML and
-      "<string>1.0.52</string>" in PLIST and "<string>53</string>" in PLIST)
+check("版本 1.0.53 / build 54 两处一致",
+      "MARKETING_VERSION: 1.0.53" in YML and "CURRENT_PROJECT_VERSION: 54" in YML and
+      "<string>1.0.53</string>" in PLIST and "<string>54</string>" in PLIST)
 check("project.yml 没有 info: 块（忽略注释行）",
       not any(re.match(r"\s*info\s*:", ln) for ln in YML.splitlines()
               if not ln.strip().startswith("#")))

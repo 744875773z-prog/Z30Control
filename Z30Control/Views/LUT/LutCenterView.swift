@@ -258,16 +258,9 @@ public struct LutCenterView: View {
     @State private var copiedNamesReport = false
     @State private var probeGeneration = 0
     @State private var writeGeneration = 0
+    @State private var installPreset: BuiltinLutPreset?
+    private let builtinPresets = CubeToYf4Converter.shared.loadPresets()
 
-    private let photoPresets = [
-        "富士 NC 经典负片", "富士 CC 经典正片", "富士 NN 怀旧负片", "富士 REALA ACE",
-        "柯达 Portra 400", "柯达 5207 电影卷", "柯达 5219 / 800T 夜景", "柯达 ColorPlus 200", "柯达金 200",
-        "徕卡 M Tone", "徕卡 Q Classic", "理光 GR3 正片", "理光 GR3 负片", "理光 GR3 高反差黑白",
-        "干净冷白皮人像", "索尼 FL 胶片", "富士 Pro 400H", "富士 Velvia 50", "富士 Acros 100 黑白",
-        "柯达 Ektar 100", "柯达 Kodachrome 64", "柯达 Tri-X 400 黑白", "徕卡 CCD", "徕卡黑白",
-        "哈苏自然", "哈苏人像", "电影青橙", "日系空气", "电影质感", "夜景风光",
-        "风光自然", "复古人像", "柔和哑光", "月光冷调"
-    ]
 
     public init() {}
 
@@ -324,6 +317,9 @@ public struct LutCenterView: View {
             }
             .sheet(item: $selectedSlot) { slot in
                 LutSlotDetailView(slot: slot)
+            }
+            .sheet(item: $installPreset) { preset in
+                PresetInstallView(preset: preset)
             }
             .onAppear {
                 if probeReport.isEmpty { probeReport = store.lastCameraScan?.deepReport ?? "" }
@@ -594,22 +590,31 @@ public struct LutCenterView: View {
         }
     }
 
-    /// 下载库只做照片 LUT：当前固件没有云创色彩，先不管云创。
+    /// 下载库：34 款内置预设点选直装（v1.0.53，手机端转 .YF4 后 USB 上传）。
     private var downloadLibrary: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
                 Text("照片 LUT 预设（34 款）").font(.system(size: 18, weight: .black))
-                Text("WonderLantern 打包器内置目录。有 .cube 文件时，去「照片 LUT」点槽位导入；直连上传先跑顶部写入测试确认 Z30/LUT 路径。")
+                Text("点一款选槽位，手机直接生成 .YF4 并 USB 上传进相机，不用电脑打包。")
                     .font(.system(size: 13)).foregroundColor(NikonTheme.textSecondary)
-                ForEach(photoPresets, id: \.self) { name in
-                    HStack {
-                        Image(systemName: "paintpalette").foregroundColor(NikonTheme.accentBlue)
-                        Text(name).font(.system(size: 14, weight: .semibold))
-                        Spacer()
-                        Text("需导入 .cube").font(.system(size: 11)).foregroundColor(NikonTheme.textTertiary)
+                ForEach(builtinPresets) { preset in
+                    Button { installPreset = preset } label: {
+                        HStack {
+                            Image(systemName: "paintpalette").foregroundColor(NikonTheme.accentBlue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(preset.zh).font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(NikonTheme.textPrimary)
+                                Text(preset.title).font(.system(size: 11))
+                                    .foregroundColor(NikonTheme.textTertiary)
+                            }
+                            Spacer()
+                            Text("装到槽位").font(.system(size: 12, weight: .bold))
+                                .foregroundColor(NikonTheme.readyGreen)
+                        }
+                        .padding(12).background(NikonTheme.surfaceCard).cornerRadius(12)
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(NikonTheme.borderDim, lineWidth: 1))
                     }
-                    .padding(12).background(NikonTheme.surfaceCard).cornerRadius(12)
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(NikonTheme.borderDim, lineWidth: 1))
+                    .buttonStyle(PlainButtonStyle())
                 }
                 Spacer(minLength: 30)
             }
@@ -843,6 +848,12 @@ private struct LutSlotDetailView: View {
         guard slot.kind == "photo", let url = localFileURL else { return false }
         return url.pathExtension.uppercased() == "YF4"
     }
+    private var isCubeFile: Bool {
+        guard slot.kind == "photo", let url = localFileURL else { return false }
+        return url.pathExtension.uppercased() == "CUBE"
+    }
+    @State private var converting = false
+    @State private var convertProgress: Double = 0
 
     var body: some View {
         NavigationView {
@@ -912,24 +923,35 @@ private struct LutSlotDetailView: View {
                         .padding(12)
                         .background(NikonTheme.accentBlueLight)
                         .cornerRadius(12)
+                    } else if converting {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ProgressView(value: convertProgress).accentColor(NikonTheme.accentBlue)
+                            Text("正在把 .cube 转换为 .YF4（64MB）… \(Int(convertProgress * 100))%")
+                                .font(.system(size: 12)).foregroundColor(NikonTheme.textSecondary)
+                        }
+                        .padding(12).background(NikonTheme.accentBlueLight).cornerRadius(12)
                     } else {
                         Button(action: { showUploadConfirm = true }) {
-                            Text(String(format: "USB 上传到相机 LUT%02d.YF4", slot.index))
+                            Text(isCubeFile ? String(format: "转换 .cube 并上传到 LUT%02d", slot.index)
+                                            : String(format: "USB 上传到相机 LUT%02d.YF4", slot.index))
                                 .font(.system(size: 15, weight: .bold))
                                 .foregroundColor(.white)
                                 .frame(maxWidth: .infinity).frame(height: 46)
-                                .background(canUploadYf4 && usb.isUsbConnected ? Color.green : Color.gray.opacity(0.45))
+                                .background((canUploadYf4 || isCubeFile) && usb.isUsbConnected ? Color.green : Color.gray.opacity(0.45))
                                 .cornerRadius(12)
                         }
-                        .disabled(!canUploadYf4 || !usb.isUsbConnected)
+                        .disabled(!(canUploadYf4 || isCubeFile) || !usb.isUsbConnected)
                     }
                     Text("仅适用于卡上已刷自定义 -ptp WL.PATCH（含 lut01–16 写入目标）。原版补丁白名单没有 LUT 目标，id 7/8 会误写到 TEST.PAT / wl-skip，切勿在原版补丁上使用。")
                         .font(.system(size: 12, weight: .semibold)).foregroundColor(.orange)
                     if !usb.isUsbConnected {
                         Text("需先用 USB 线连接尼康 Z30。")
                             .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
+                    } else if isCubeFile {
+                        Text("自带 .cube 会在手机上转成 .YF4 再上传；取景预览为原厂效果，拍照直出为 LUT 效果。")
+                            .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
                     } else if !canUploadYf4 {
-                        Text("请先导入 .YF4 文件（相机端仅识别转换后的 .YF4，不认原始 .cube）。")
+                        Text("请先导入 .cube 或 .YF4 文件。")
                             .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
                     }
                 }
@@ -1027,11 +1049,49 @@ private struct LutSlotDetailView: View {
 
     private func startUsbUpload() {
         guard let url = localFileURL else { return }
+        if isCubeFile {
+            convertCubeThenUpload(cubeURL: url)
+            return
+        }
+        uploadLocalYf4(url: url, uploadedFileName: slot.fileName, tempToDelete: nil)
+    }
+
+    /// v1.0.53：自带 .cube 手机端转 .YF4 后上传，传完删临时文件并自动刷新名字。
+    private func convertCubeThenUpload(cubeURL: URL) {
+        converting = true
+        convertProgress = 0
+        message = nil
+        uploadDoneAt = nil
+        let fallbackTitle = (cubeURL.lastPathComponent as NSString).deletingPathExtension
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let text = try String(contentsOf: cubeURL, encoding: .utf8)
+                let parsed = try CubeToYf4Converter.shared.parseCube(text: text)
+                let grid = CubeToYf4Converter.shared.resampleTo65(size: parsed.size, rows: parsed.rows)
+                let tmp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(String(format: "LUT%02d-cube.YF4", slot.index))
+                try? FileManager.default.removeItem(at: tmp)
+                try CubeToYf4Converter.shared.writeYf4(
+                    grid65: grid, title: parsed.title ?? fallbackTitle, headerTemplate: nil, to: tmp,
+                    progress: { pct in DispatchQueue.main.async { convertProgress = pct } })
+                DispatchQueue.main.async {
+                    converting = false
+                    uploadLocalYf4(url: tmp, uploadedFileName: slot.fileName, tempToDelete: tmp)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    converting = false
+                    message = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func uploadLocalYf4(url: URL, uploadedFileName: String?, tempToDelete: URL?) {
         uploadProgress = 0
         uploadText = "准备上传…"
         uploadDoneAt = nil
         message = nil
-        let uploadedFileName = slot.fileName
         uploader.uploadYf4(
             fileURL: url,
             slot: slot.index,
@@ -1040,6 +1100,7 @@ private struct LutSlotDetailView: View {
                 uploadText = text
             },
             completion: { result in
+                if let tempToDelete = tempToDelete { try? FileManager.default.removeItem(at: tempToDelete) }
                 switch result {
                 case .success:
                     // v1.0.52：记已上传（清待上传提示）+ 通知主页自动重读 16 槽名字。
@@ -1142,4 +1203,150 @@ private final class LutDocumentPickerPresenter: NSObject, UIDocumentPickerDelega
 private struct LutMessage: Identifiable {
     let text: String
     var id: String { text }
+}
+
+/// v1.0.53 下载库直装：选槽位（显示相机当前名字）-> 确认覆盖 ->
+/// 手机生成临时 .YF4 -> USB 上传 -> 通知主页自动重读名字 -> 删临时文件。
+private struct PresetInstallView: View {
+    let preset: BuiltinLutPreset
+    @ObservedObject var store = LutLibraryStore.shared
+    @ObservedObject var usb = UsbCameraManager.shared
+    @ObservedObject var uploader = WonderLanternLutUploader.shared
+    @Environment(\.presentationMode) var presentationMode
+    @State private var confirmSlot: Int?
+    @State private var phase = ""
+    @State private var progress: Double = 0
+    @State private var busy = false
+    @State private var doneText: String?
+    @State private var errorText: String?
+
+    private func cameraName(_ index: Int) -> String {
+        store.lastCameraScan?.photoNames?[String(index)] ?? "未知（未读取）"
+    }
+
+    var body: some View {
+        NavigationView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(preset.zh).font(.system(size: 20, weight: .black))
+                Text("装到哪个槽位？括号里是相机当前名字，覆盖后原 LUT 被替换。")
+                    .font(.system(size: 13)).foregroundColor(NikonTheme.textSecondary)
+                if !usb.isUsbConnected {
+                    Text("先用 USB 线连上相机再装。")
+                        .font(.system(size: 13, weight: .bold)).foregroundColor(.orange)
+                }
+                if busy {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ProgressView(value: progress).accentColor(NikonTheme.accentBlue)
+                        Text(phase).font(.system(size: 13)).foregroundColor(NikonTheme.textSecondary)
+                    }
+                    .padding(12).background(NikonTheme.accentBlueLight).cornerRadius(12)
+                }
+                if let doneText = doneText {
+                    Text(doneText)
+                        .font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10).background(NikonTheme.readyGreen).cornerRadius(10)
+                }
+                if let errorText = errorText {
+                    Text(errorText)
+                        .font(.system(size: 13, weight: .semibold)).foregroundColor(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10).background(Color.red.opacity(0.1)).cornerRadius(10)
+                }
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 8) {
+                        ForEach(1...16, id: \.self) { index in
+                            Button { confirmSlot = index } label: {
+                                HStack {
+                                    Text(String(format: "LUT %02d", index))
+                                        .font(.system(size: 14, weight: .black, design: .monospaced))
+                                        .foregroundColor(NikonTheme.textPrimary)
+                                    Text(cameraName(index))
+                                        .font(.system(size: 13)).foregroundColor(NikonTheme.textSecondary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Image(systemName: "arrow.up.circle.fill")
+                                        .foregroundColor(usb.isUsbConnected && !busy ? NikonTheme.readyGreen : NikonTheme.textTertiary)
+                                }
+                                .padding(12).background(NikonTheme.surfaceCard).cornerRadius(12)
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(NikonTheme.borderDim, lineWidth: 1))
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                            .disabled(!usb.isUsbConnected || busy || uploader.isUploading)
+                        }
+                    }
+                }
+            }
+            .padding(18)
+            .navigationTitle("装到槽位")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { presentationMode.wrappedValue.dismiss() }.disabled(busy)
+                }
+            }
+            .actionSheet(item: Binding(
+                get: { confirmSlot.map { LutMessage(text: String($0)) } },
+                set: { _ in confirmSlot = nil })) { item in
+                let slot = Int(item.text) ?? 1
+                return ActionSheet(
+                    title: Text(String(format: "把「%@」装到 LUT%02d？", preset.title, slot)),
+                    message: Text(String(format: "将覆盖相机 LUT%02d.YF4（当前：%@）。手机生成 .YF4 后 USB 上传，传完自动刷新槽位名字。", slot, cameraName(slot))),
+                    buttons: [
+                        .destructive(Text(String(format: "确认覆盖 LUT%02d", slot))) { install(slot: slot) },
+                        .cancel(Text("取消"))
+                    ])
+            }
+        }
+    }
+
+    private func install(slot: Int) {
+        busy = true
+        doneText = nil
+        errorText = nil
+        progress = 0
+        phase = "正在生成 .YF4（64MB）…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let (size, rows) = try CubeToYf4Converter.shared.presetRows(preset)
+                let grid = CubeToYf4Converter.shared.resampleTo65(size: size, rows: rows)
+                let tmp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(String(format: "LUT%02d-%@.YF4", slot, preset.id))
+                try? FileManager.default.removeItem(at: tmp)
+                try CubeToYf4Converter.shared.writeYf4(
+                    grid65: grid, title: preset.title,
+                    headerTemplate: CubeToYf4Converter.dataFromHex(preset.header), to: tmp,
+                    progress: { pct in
+                        DispatchQueue.main.async {
+                            progress = pct * 0.4
+                            phase = "正在生成 .YF4（64MB）… \(Int(pct * 100))%"
+                        }
+                    })
+                DispatchQueue.main.async {
+                    phase = "正在 USB 上传到相机…"
+                    uploader.uploadYf4(fileURL: tmp, slot: slot, onProgress: { pct, text in
+                        progress = 0.4 + pct * 0.6
+                        phase = text
+                    }, completion: { result in
+                        try? FileManager.default.removeItem(at: tmp)
+                        busy = false
+                        switch result {
+                        case .success:
+                            progress = 1
+                            doneText = String(format: "已装到 LUT%02d：%@，正在自动刷新槽位名字…", slot, preset.title)
+                            NotificationCenter.default.post(name: .lutUploadDidFinish, object: nil,
+                                                            userInfo: ["slot": slot])
+                        case .failure(let err):
+                            errorText = err.localizedDescription
+                        }
+                    })
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    busy = false
+                    errorText = error.localizedDescription
+                }
+            }
+        }
+    }
 }

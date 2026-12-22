@@ -1,4 +1,4 @@
-"""v1.0.52: ptp-xfer 0x9FF6 读槽位名字（read id 9..24，文件头 +48 名字）。"""
+"""v1.0.53: ptp-xfer 0x9FF6 读槽位名字（read id 9..24，文件头 +48 名字）。"""
 import os
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def read(rel): return open(os.path.join(ROOT, rel), encoding='utf-8').read()
@@ -28,7 +28,7 @@ check('上传保留', 'uploader.uploadYf4(' in lut)
 check('写入测试保留', '写入测试（可逆）' in lut)
 code = '\n'.join(ln.split('//')[0] for ln in all_swift.splitlines())
 check('无 DelCstPicCtrl/0x90CE', 'DelCstPicCtrl' not in code and '0x90CE' not in code)
-check('版本1.0.52/build53双处', 'MARKETING_VERSION: 1.0.52' in yml and 'CURRENT_PROJECT_VERSION: 53' in yml
-      and '<string>1.0.52</string>' in plist and '<string>53</string>' in plist)
+check('版本1.0.53/build54双处', 'MARKETING_VERSION: 1.0.53' in yml and 'CURRENT_PROJECT_VERSION: 54' in yml
+      and '<string>1.0.53</string>' in plist and '<string>54</string>' in plist)
 print(f"\n{len(fails)} failures")
 raise SystemExit(1 if fails else 0)
