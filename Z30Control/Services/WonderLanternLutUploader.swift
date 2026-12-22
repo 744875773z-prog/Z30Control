@@ -306,7 +306,6 @@ public final class WonderLanternLutUploader: ObservableObject {
             sendTimed(opCode: PtpOperationCode.wlBeginWrite.rawValue,
                       params: [targetId, UInt32(total), crc], outData: nil,
                       timeout: 15, stage: "BeginWrite(0x9FF2)") { code, detail in
-                opCode: PtpOperationCode.wlBeginWrite.rawValue,
                 guard code == PtpResponseCode.ok.rawValue else {
                     if code == PtpResponseCode.operationNotSupported.rawValue {
                         finish(.failure(WonderLanternUploadError.cameraNotPatched("0x2005 OperationNotSupported")))
