@@ -100,7 +100,7 @@ public final class WonderLanternLutNameReader: ObservableObject {
             sendRead(slot: slot, attempt: 0) { payload, code, diag in
                 let result: LutSlotNameResult
                 if code == 0x2001, let payload = payload, let name = Self.parseName(header: payload) {
-                    result = LutSlotNameResult(index: slot, state: .named, name: name, detail: diag, responseCode: code, payloadBytes: payload?.count ?? 0)
+                    result = LutSlotNameResult(index: slot, state: .named, name: name, detail: diag, responseCode: code, payloadBytes: payload.count)
                 } else if code == 0x201D {
                     result = LutSlotNameResult(index: slot, state: .needsPatch, name: nil,
                                                detail: "旧 WL.PATCH 没有槽位读取目标，需更新 ptp2 补丁", responseCode: code, payloadBytes: payload?.count ?? 0)
