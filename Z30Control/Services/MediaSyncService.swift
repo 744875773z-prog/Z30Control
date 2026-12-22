@@ -739,3 +739,58 @@ public final class MediaSyncService: ObservableObject {
         }
     }
 }
+
+// MARK: - v1.0.42 LUT 直连探针（只读）
+extension MediaSyncService {
+    /// 只读枚举相机对象名，看看 PTP 能不能看见 Z30/LUT、Z30/NP3 或 .YF4。
+    /// 不上传、不删除、不改相机任何东西。最多查 2000 个对象。
+    public func probeLutFolders(completion: @escaping (String) -> Void) {
+        if UsbCameraManager.shared.isUsbConnected {
+            UsbCameraManager.shared.fetchCardItemsViaPTP(limit: 2000) { entries in
+                completion(Self.probeReport(names: entries.map { $0.filename }, transport: "USB"))
+            }
+            return
+        }
+        guard ptpClient.isSessionOpen else {
+            completion("还没连相机。先用 USB-C 或 Wi-Fi 热点连上，再点探针。")
+            return
+        }
+        ptpClient.getStorageIDs { [weak self] ids in
+            guard let self = self, let storage = ids.first else {
+                completion("Wi-Fi 已连，但读不到存储卡。")
+                return
+            }
+            self.ptpClient.getObjectHandles(storageID: storage) { handles in
+                let capped = Array(handles.prefix(2000))
+                self.probeWifi(handles: capped, index: 0, names: []) { names in
+                    completion(Self.probeReport(names: names, transport: "Wi-Fi"))
+                }
+            }
+        }
+    }
+
+    private func probeWifi(handles: [UInt32], index: Int, names: [String], done: @escaping ([String]) -> Void) {
+        guard index < handles.count else { done(names); return }
+        ptpClient.getObjectInfo(handle: handles[index]) { [weak self] info in
+            guard let self = self else { done(names); return }
+            var next = names
+            if let info = info { next.append(info.filename) }
+            self.probeWifi(handles: handles, index: index + 1, names: next, done: done)
+        }
+    }
+
+    private static func probeReport(names: [String], transport: String) -> String {
+        let upper = names.map { $0.uppercased() }
+        let yf4 = upper.filter { $0.hasSuffix(".YF4") }
+        let folders = upper.filter { ["Z30", "LUT", "NP3", "DCIM"].contains($0) }
+        var lines = ["\(transport) 只读探针：共看到 \(names.count) 个对象。"]
+        lines.append("文件夹名：\(folders.isEmpty ? "没看到 Z30/LUT/NP3/DCIM" : folders.joined(separator: "、"))")
+        lines.append(".YF4 文件：\(yf4.isEmpty ? "没看到" : yf4.prefix(20).joined(separator: "、"))")
+        if yf4.isEmpty && folders.isEmpty {
+            lines.append("结论：PTP 目前只露照片对象，直连上传还不能承诺；下一版再试指定父目录写入。")
+        } else {
+            lines.append("结论：PTP 能看到相关对象，下一版可做小文件写入验证。")
+        }
+        return lines.joined(separator: "\n")
+    }
+}

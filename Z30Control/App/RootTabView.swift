@@ -12,14 +12,14 @@ import SwiftUI
 public enum MainTabItem: Int, CaseIterable {
     case control = 0      // 控制
     case liveView = 1     // 实时取景
-    case pictCtrl = 2     // 机身滤镜（v1.0.28：写滤镜进相机 C1–C9）
-    case gallery = 3      // 图库
+    case gallery = 2      // 图库（兼后期）
+    case lut = 3          // LUT（照片 LUT / 云创色彩 / 下载库）
 
     var title: String {
         switch self {
         case .control: return "控制"
         case .liveView: return "实时取景"
-        case .pictCtrl: return "机身滤镜"
+        case .lut: return "LUT"
         case .gallery: return "图库"
         }
     }
@@ -28,7 +28,7 @@ public enum MainTabItem: Int, CaseIterable {
         switch self {
         case .control: return "camera.fill"
         case .liveView: return "viewfinder"
-        case .pictCtrl: return "wand.and.stars"
+        case .lut: return "paintpalette.fill"
         case .gallery: return "photo.stack.fill"
         }
     }
@@ -61,14 +61,17 @@ public struct RootTabView: View {
                         LiveViewMonitorView(cameraState: cameraState, onExitToControl: {
                             selectedTab = .control
                         })
-                    case .pictCtrl:
-                        PictCtrlView()
                     case .gallery:
                         CameraGalleryView()
+                    case .lut:
+                        LutCenterView()
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                
+                .id(selectedTab)
+                .transition(.opacity)
+                .animation(.easeInOut(duration: 0.18), value: selectedTab)
+
                 // MARK: - 底部 TabBar (绝对贴底，绝不悬空)
                 // v1.0.21：横屏也不隐藏了。之前横屏自动隐藏，进取景页强制横屏
                 // 后底栏直接没了，只能点返回回控制页；用户要的是“底栏依旧存在，
@@ -114,41 +117,46 @@ public struct RootTabView: View {
     // （白字），未选中灰字；底部留 bottomInset + 10pt，整体比原来抬高约 10pt。
     // 注意：底栏仍在 VStack 流内（不是 overlay），页面内容不会被盖住。
     private func pureWhiteBlueTabBar(bottomInset: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            ForEach(MainTabItem.allCases, id: \.self) { tab in
-                let isSelected = (selectedTab == tab)
-
-                Button(action: {
-                    NikonTheme.triggerHaptic(style: .light)
-                    selectedTab = tab
-                }) {
-                    VStack(spacing: 3) {
-                        Image(systemName: tab.iconName)
-                            .font(.system(size: 20, weight: isSelected ? .bold : .medium))
-
-                        Text(tab.title)
-                            .font(.system(size: 11, weight: isSelected ? .bold : .medium))
+        GeometryReader { geo in
+            let count = CGFloat(MainTabItem.allCases.count)
+            let slotWidth = (geo.size.width - 16) / count
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(NikonTheme.accentBlue)
+                    .frame(width: slotWidth, height: 48)
+                    .offset(x: 8 + slotWidth * CGFloat(selectedTab.rawValue))
+                    .animation(.spring(response: 0.34, dampingFraction: 0.72), value: selectedTab)
+                HStack(spacing: 0) {
+                    ForEach(MainTabItem.allCases, id: \.self) { tab in
+                        let isSelected = (selectedTab == tab)
+                        Button(action: {
+                            NikonTheme.triggerHaptic(style: .light)
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                                selectedTab = tab
+                            }
+                        }) {
+                            Image(systemName: tab.iconName)
+                                .font(.system(size: 22, weight: isSelected ? .bold : .medium))
+                                .foregroundColor(isSelected ? .white : NikonTheme.textTertiary)
+                                .scaleEffect(isSelected ? 1.14 : 0.92)
+                                .animation(.spring(response: 0.34, dampingFraction: 0.62), value: selectedTab)
+                                .frame(width: slotWidth, height: 48)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                        .accessibilityLabel(Text(tab.title))
                     }
-                    .foregroundColor(isSelected ? .white : NikonTheme.textTertiary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(isSelected ? NikonTheme.accentBlue : Color.clear)
-                    )
                 }
-                .buttonStyle(PlainButtonStyle())
+                .padding(.horizontal, 8)
             }
         }
-        .padding(.horizontal, 8)
+        .frame(height: 48)
         .padding(.vertical, 6)
         .background(tabBarCapsuleBackground())
         .overlay(Capsule().stroke(Color.white.opacity(0.55), lineWidth: 0.8))
         .shadow(color: Color.black.opacity(0.14), radius: 12, x: 0, y: 4)
         .padding(.horizontal, 16)
         .padding(.bottom, bottomInset + 10)
-        // v1.0.21：横屏时底栏收窄居中（宽屏上三个键拉满屏看着太散）。
-        // 竖屏可用宽 358pt < 420，不受影响；横屏 844pt 时封顶 420pt。
         .frame(maxWidth: 420)
     }
 }

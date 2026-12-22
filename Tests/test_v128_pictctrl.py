@@ -233,9 +233,9 @@ for rel in NEW_FILES:
 # ---------------------------------------------------------------- 8. 版本 + 入口 + NP3 不动
 YML = read("project.yml")
 PLIST = read("Z30Control/Info.plist")
-check("版本 1.0.41 / build 42 两处一致",
-      "MARKETING_VERSION: 1.0.41" in YML and "CURRENT_PROJECT_VERSION: 42" in YML and
-      "<string>1.0.41</string>" in PLIST and "<string>42</string>" in PLIST)
+check("版本 1.0.42 / build 43 两处一致",
+      "MARKETING_VERSION: 1.0.42" in YML and "CURRENT_PROJECT_VERSION: 43" in YML and
+      "<string>1.0.42</string>" in PLIST and "<string>43</string>" in PLIST)
 check("project.yml 没有 info: 块（忽略注释行）",
       not any(re.match(r"\s*info\s*:", ln) for ln in YML.splitlines()
               if not ln.strip().startswith("#")))
@@ -243,10 +243,10 @@ CTRL = read("Z30Control/Views/Control/ControlDashboardView.swift")
 check("控制页不再挂机身滤镜入口（入口已移到标签页）",
       "PictCtrlView()" not in CTRL and "pictCtrlEntryCard" not in CTRL)
 TAB = read("Z30Control/App/RootTabView.swift")
-check("标签页：机身滤镜在实时取景和图库之间",
-      "case pictCtrl = 2" in TAB and "case gallery = 3" in TAB)
-check("标签页标题「机身滤镜」", 'case .pictCtrl: return "机身滤镜"' in TAB)
-check("标签页分发 PictCtrlView", "case .pictCtrl:\n                        PictCtrlView()" in TAB)
+check("标签页：图库在取景和 LUT 之间",
+      "case gallery = 2" in TAB and "case lut = 3" in TAB)
+check("标签页标题「LUT」", 'case .lut: return "LUT"' in TAB)
+check("标签页分发 LutCenterView", "LutCenterView()" in TAB)
 VIEW = read("Z30Control/Views/Control/PictCtrlView.swift")
 check("槽位是 3×3 九宫格（LazyVGrid，3 列）",
       "LazyVGrid(columns: gridColumns" in VIEW and VIEW.count("GridItem(.flexible()") == 3)

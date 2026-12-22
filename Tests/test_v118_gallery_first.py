@@ -91,9 +91,9 @@ def run():
     check("Tab 切换里没有 FastTransferView()",
           "FastTransferView()" not in tabs)
     # v1.0.28 起 4 个 Tab（多了机身滤镜）；v1.0.29 沿用
-    check("4 个 Tab（控制/实时取景/机身滤镜/图库）",
-          "case gallery = 3" in tabs and "case control = 0" in tabs and "case liveView = 1" in tabs
-          and "case pictCtrl = 2" in tabs)
+    check("4 个 Tab（控制/实时取景/图库/LUT）",
+          "case gallery = 2" in tabs and "case control = 0" in tabs and "case liveView = 1" in tabs
+          and "case lut = 3" in tabs)
 
     print("== UsbCameraManager：不再自动下载/自动存相册 ==")
     check("sessionCapturedPhotos 已删", "sessionCapturedPhotos" not in usb)

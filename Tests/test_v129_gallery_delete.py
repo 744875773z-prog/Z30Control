@@ -116,7 +116,7 @@ for rel in ("Z30Control/Models/NP3PictureControl.swift",
     check(f"文件已删：{os.path.basename(rel)}",
           not os.path.exists(os.path.join(ROOT, rel)))
 np3_left = [p for p in all_swift() if "NP3" in open(p, encoding="utf-8").read()]
-check("Swift 源码里再无 NP3 字样", not np3_left,
+check("旧 NP3 图库滤镜文件无残留（v1.0.42 LUT 中心除外）", not [p for p in np3_left if "LutCenter" not in p and "MediaSync" not in p],
       ("残留：" + ", ".join(os.path.basename(p) for p in np3_left)) if np3_left else "")
 check("详情页没有“滤镜（导入 .NP3 配方）”入口",
       "滤镜（导入" not in GALLERY and "NP3FilterView" not in GALLERY)
@@ -132,9 +132,9 @@ for rel in ("Z30Control/Models/PictCtrlPayload.swift",
           os.path.exists(os.path.join(ROOT, rel)))
 PRESETS = read("Z30Control/Models/PictCtrlPresets.swift")
 check("121 套内置预设还在", PRESETS.count('payloadBase64: "') == 121)
-check("机身滤镜 tab 还在取景和图库之间",
-      "case pictCtrl = 2" in read("Z30Control/App/RootTabView.swift")
-      and "case gallery = 3" in read("Z30Control/App/RootTabView.swift"))
+check("LUT tab 在图库之后",
+      "case gallery = 2" in read("Z30Control/App/RootTabView.swift")
+      and "case lut = 3" in read("Z30Control/App/RootTabView.swift"))
 all_src = "\n".join(open(p, encoding="utf-8").read() for p in all_swift())
 code_src = "\n".join("\n".join(code_lines(open(p, encoding="utf-8").read()))
                      for p in all_swift())
@@ -145,11 +145,11 @@ check("仍无 0x90CE 删槽代码（注释除外）",
 print("== 6. 版本 + iOS 14 护栏 ==")
 yml = read("project.yml")
 plist = read("Z30Control/Info.plist")
-check("版本 1.0.41 / build 42 两处一致",
-      "MARKETING_VERSION: 1.0.41" in yml
-      and "CURRENT_PROJECT_VERSION: 42" in yml
-      and "<string>1.0.41</string>" in plist
-      and "<string>42</string>" in plist)
+check("版本 1.0.42 / build 43 两处一致",
+      "MARKETING_VERSION: 1.0.42" in yml
+      and "CURRENT_PROJECT_VERSION: 43" in yml
+      and "<string>1.0.42</string>" in plist
+      and "<string>43</string>" in plist)
 check("部署目标还是 14.0", 'deploymentTarget: "14.0"' in yml)
 check("project.yml 没有 info: 块（忽略注释行）",
       not any(re.match(r"\s*info\s*:", ln) for ln in yml.splitlines()

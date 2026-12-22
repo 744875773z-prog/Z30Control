@@ -28,7 +28,9 @@ public struct CameraGalleryView: View {
     // 失效（删照片的 PTP 代码本身没动过）。改成一个 enum 状态 + 单个 .alert(item:)，
     // 保存结果 / 删除确认 / 删除结果三种提示共用一个入口。
     @State private var activeAlert: GalleryAlert?
-    
+    @State private var showSynthesis = false
+    @State private var synthesizing = false
+        
     public init() {}
     
     public var body: some View {
@@ -130,6 +132,13 @@ public struct CameraGalleryView: View {
                         .font(.system(size: 13, weight: .bold))
                         .foregroundColor(NikonTheme.textPrimary)
                     Spacer()
+                    Button(synthesizing ? "合成中…" : "合成") {
+                        NikonTheme.triggerHaptic(style: .light)
+                        showSynthesis = true
+                    }
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(NikonTheme.accentBlue)
+                    .disabled(selectedFilenames.count < 2 || batchSaving || isBatchSharing || batchDeleting || synthesizing)
                     Button("删除") {
                         NikonTheme.triggerHaptic(style: .light)
                         activeAlert = .deleteConfirm(count: selectedFilenames.count)
@@ -183,6 +192,15 @@ public struct CameraGalleryView: View {
         .sheet(item: $batchShare) { batch in
             ActivityShareView(activityItems: batch.urls)
         }
+        .actionSheet(isPresented: $showSynthesis) {
+            ActionSheet(title: Text("合成"), message: Text("请用三脚架同机位拍摄；预览版不做自动对齐。"), buttons: [
+                .default(Text("多帧降噪/长曝光")) { synthesize(mode: .average) },
+                .default(Text("HDR")) { synthesize(mode: .hdr) },
+                .default(Text("全景（下一版）")) { activeAlert = .message("全景拼接下一版做，预览版不假装处理。") },
+                .default(Text("焦点合成（下一版）")) { activeAlert = .message("焦点合成下一版做，预览版不假装处理。") },
+                .cancel(Text("取消"))
+            ])
+        }
         // v1.0.29：三种提示共用一个 .alert 入口（见顶部 activeAlert 的注释）。
         // 老式 Alert 写法，iOS 14 能用；.alert(item:) 是 iOS 13 就有的 API。
         .alert(item: $activeAlert) { alert in
@@ -206,6 +224,8 @@ public struct CameraGalleryView: View {
                     },
                     secondaryButton: .cancel(Text("取消"))
                 )
+            case .message(let text):
+                return Alert(title: Text("合成"), message: Text(text), dismissButton: .default(Text("知道了")))
             case .deleteResult(let succeeded, let total):
                 return Alert(
                     title: Text("删除完成"),
@@ -268,6 +288,32 @@ public struct CameraGalleryView: View {
                 }
                 guard !urls.isEmpty else { return }
                 self.batchShare = ShareBatch(urls: urls)
+            }
+        }
+    }
+
+    private func synthesize(mode: ImageProcessingService.SynthesisMode) {
+        let items = selectedItems
+        guard items.count >= 2 else { return }
+        synthesizing = true
+        syncService.downloadItemsData(items) { results in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let images = results.compactMap { ImageProcessingService.decodeImage(data: $0.data, filename: $0.filename) }
+                guard images.count >= 2,
+                      let result = ImageProcessingService.synthesize(images: images, mode: mode),
+                      let jpeg = result.jpegData(compressionQuality: 1.0) else {
+                    DispatchQueue.main.async {
+                        self.synthesizing = false
+                        self.activeAlert = .message("合成失败：至少需要 2 张能解码的照片，NEF 可能不受当前 iOS 支持。")
+                    }
+                    return
+                }
+                MediaSyncService.shared.saveImageDataToPhotos(jpeg, filename: "Z30_合成.jpg") { ok in
+                    DispatchQueue.main.async {
+                        self.synthesizing = false
+                        self.activeAlert = .message(ok ? "\(mode.rawValue)完成，已保存到相册。" : "合成完成但保存失败，请检查相册权限。"
+                    }
+                }
             }
         }
     }
@@ -447,12 +493,14 @@ private enum GalleryAlert: Identifiable {
     case saveResult(succeeded: Int, documents: Int, total: Int)
     case deleteConfirm(count: Int)
     case deleteResult(succeeded: Int, total: Int)
+    case message(String)
 
     var id: String {
         switch self {
         case .saveResult: return "saveResult"
         case .deleteConfirm: return "deleteConfirm"
         case .deleteResult: return "deleteResult"
+        case .message: return "message"
         }
     }
 }
@@ -484,6 +532,8 @@ public struct PhotoExportSheet: View {
     @State private var rotation: Int = 0
     @State private var scale: CGFloat = 1.0
     @State private var lastScale: CGFloat = 1.0
+    @State private var originalData: Data?
+    @State private var showEditor = false
 
     public init(item: CameraMediaItem) {
         self.item = item
@@ -559,6 +609,22 @@ public struct PhotoExportSheet: View {
                         .foregroundColor(NikonTheme.textTertiary)
                 }
 
+                Button(action: {
+                    NikonTheme.triggerHaptic(style: .light)
+                    showEditor = true
+                }) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "slider.horizontal.3")
+                        Text(UserDefaults.standard.bool(forKey: "z30.edited.\(item.filename)") ? "编辑（已修）" : "编辑")
+                            .font(.system(size: 14, weight: .bold))
+                    }
+                    .frame(maxWidth: .infinity).frame(height: 44)
+                    .background(NikonTheme.accentBlue).foregroundColor(.white).cornerRadius(12)
+                }
+                .padding(.horizontal, 16)
+                .disabled(originalData == nil)
+                .opacity(originalData == nil ? 0.45 : 1)
+
                 // 旋转：横/竖显示切换后固定住（记下来，切页面也不变）
                 Button(action: {
                     NikonTheme.triggerHaptic(style: .light)
@@ -588,6 +654,11 @@ public struct PhotoExportSheet: View {
                 Spacer()
             }
             .background(NikonTheme.bgPure.ignoresSafeArea())
+            .sheet(isPresented: $showEditor) {
+                if let data = originalData {
+                    PhotoEditorView(filename: item.filename, data: data)
+                }
+            }
             .navigationTitle(item.filename)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -605,6 +676,9 @@ public struct PhotoExportSheet: View {
         loadFailed = false
         fullImage = nil
         syncService.downloadOriginalData(item: item) { data in
+            if let data = data {
+                DispatchQueue.main.async { self.originalData = data }
+            }
             guard let data = data, let image = UIImage(data: data) else {
                 // 原图下不来或解不出来（NEF）：退回小缩略图，别空着
                 syncService.thumbnail(for: item) { thumbData in
@@ -702,3 +776,5 @@ private struct ActivityShareView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
+
+
