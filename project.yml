@@ -10,9 +10,6 @@ targets:
       - path: Z30Control
         excludes:
           - "Info.plist"
-          - "Resources/BuiltinLUTs"
-      - path: Z30Control/Resources/BuiltinLUTs
-        buildPhase: resources
     # 注意：这里不要写 info: 块——一旦写了，XcodeGen 每次 generate 都会
     # 用 properties+默认值重写 Z30Control/Info.plist，源文件里的权限描述
     # 和版本号全被丢掉（已实测两轮构建）。手写 Info.plist 是唯一真相来源，
