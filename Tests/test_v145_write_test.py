@@ -1,0 +1,48 @@
+"""v1.0.45: LUT 可逆写入测试（USB 三阶段，删除守卫，永不删 Z30/LUT）。"""
+import os, re
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def read(rel): return open(os.path.join(ROOT, rel), encoding='utf-8').read()
+fails = []
+def check(name, cond):
+    print(('PASS ' if cond else 'FAIL ') + name)
+    if not cond: fails.append(name)
+
+media = read('Z30Control/Services/MediaSyncService.swift')
+lut = read('Z30Control/Views/LUT/LutCenterView.swift')
+usb = read('Z30Control/Services/UsbCameraManager.swift')
+yml = read('project.yml'); plist = read('Z30Control/Info.plist')
+runner = media[media.index('// MARK: - LUT 写入测试'):]
+
+check('唯一测试名', all(x in runner for x in ['ZWLTEST1.TXT', 'ZWLTEST2.TXT', 'WLTEST99.YF4', 'ZWLTEST']))
+check('64字节载荷', 'prefix(64)' in runner and 'testPayload' in runner)
+check('三阶段', all(x in runner for x in ['runStageA', 'runStageB', 'runStageC']))
+check('上传操作码', 'raw(0x100C' in runner and 'raw(0x100D' in runner)
+check('读回比对', 'raw(0x1009' in runner and 'data == payload' in runner)
+check('响应参数解析新句柄', 'params[2]' in runner and 'parseResponseParams' in usb)
+check('ObjectInfo数据集52头', 'objectInfoDataset' in runner and 'associationType' in runner)
+check('照片文件夹枚举不写死', 'enumerateFolders(parent: 0)' in runner and 'DCIM' in runner and 'contains("NZ")' in runner)
+check('允许删除集合', 'deletableNames' in runner and runner.count('ZWLTEST1.TXT') >= 2)
+check('永不删Z30/LUT守卫', 'upper != "Z30"' in runner and 'upper != "LUT"' in runner)
+check('Z30/LUT不登记可删', 'registerDeletable: false' in runner and 'registerDeletable: true' in runner)
+check('删除前名字核对', 'object.filename.uppercased() == upper' in runner)
+check('删除只认创建清单', 'created.first(where:' in runner)
+check('文件夹删前查空', 'children.isEmpty' in runner)
+check('删后确认消失', '已删除并确认消失' in runner)
+check('失败清理残留', 'cleanup(index:' in runner and '清理：尝试删除残留测试对象' in runner)
+check('汇总结论四档', all(x in runner for x in ['可直连上传到 Z30/LUT', '只能写 DCIM', '相机拒绝写入', '汇总：A']))
+check('USB only入口', 'runLutWriteTest' in runner and 'isUsbConnected' in runner and '写入测试只支持 USB' in runner)
+check('原始通道outData', 'sendRawPTPCommand' in usb and 'outData: outData' in usb)
+check('界面按钮+确认框', '写入测试（可逆）' in lut and 'showWriteConfirm' in lut and '开始写入测试' in lut)
+check('确认文案说明', '永不删除 Z30/LUT 文件夹' in lut and '只删除本测试创建' in lut)
+check('报告可复制', '复制写入测试报告' in lut and 'writeDetailSheet' in lut)
+check('按钮USB门禁', '.disabled(!usb.isUsbConnected || writeRunning || probeRunning)' in lut)
+# 写入测试实际发出的操作码白名单
+sent = set(re.findall(r'raw\((0x[0-9A-Fa-f]+)', runner))
+check('操作码白名单', sent <= {'0x1004', '0x1007', '0x1008', '0x1009', '0x100B', '0x100C', '0x100D'})
+print('sent opcodes:', sorted(sent))
+code = '\n'.join(ln.split('//')[0] for ln in (lut + media + usb).splitlines())
+check('无 DelCstPicCtrl/0x90CE', 'DelCstPicCtrl' not in code and '0x90CE' not in code)
+check('版本1.0.45/build46双处', 'MARKETING_VERSION: 1.0.45' in yml and 'CURRENT_PROJECT_VERSION: 46' in yml and '<string>1.0.45</string>' in plist and '<string>46</string>' in plist)
+check('project.yml无info块', not any(ln.strip().startswith('info:') for ln in yml.splitlines() if not ln.strip().startswith('#')))
+print(f"\n{len(fails)} failures")
+raise SystemExit(1 if fails else 0)

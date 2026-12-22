@@ -583,6 +583,52 @@ public final class UsbCameraManager: NSObject, ObservableObject,
         sendPTPDataCommand(opCode: opCode, params: params, completion: completion)
     }
 
+    /// v1.0.45 LUT 写入测试专用原始通道：命令容器走 buildPTPCommandPacket，
+    /// 数据阶段走 outData（与 PictCtrl 0x90CD 写 614 字节同一条路）。
+    /// 回调：数据载荷、响应码、响应容器参数（SendObjectInfo 的
+    /// storage/parent/newHandle 就在这里，偏移 12 起逐个 U32）、诊断行。
+    public func sendRawPTPCommand(opCode: UInt16, params: [UInt32] = [], outData: Data?,
+                                  completion: @escaping (Data?, UInt16?, [UInt32], String) -> Void) {
+        guard let camera = activeCamera, isUsbConnected else {
+            completion(nil, nil, [], "未连接相机（USB）")
+            return
+        }
+        let label = String(format: "0x%04X", opCode)
+        let cmd = buildPTPCommandPacket(opCode: opCode, params: params)
+        camera.requestSendPTPCommand(cmd, outData: outData) { (first, second, error) in
+            if let error = error {
+                completion(nil, nil, [], "\(label) 出错：\(error.localizedDescription)")
+                return
+            }
+            let (payload, code, note) = Self.extractPTPData(first: first, second: second)
+            let responseParams = Self.parseResponseParams(first: first, second: second)
+            var diag = "\(label) → \(note)（first \(first.count)B / second \(second.count)B）"
+            if let code = code { diag += String(format: "，响应 0x%04X", code) }
+            if !responseParams.isEmpty {
+                diag += "，响应参数 [" + responseParams.map { String(format: "0x%08X", $0) }.joined(separator: ", ") + "]"
+            }
+            completion(payload, code, responseParams, diag)
+        }
+    }
+
+    /// 响应容器（type 0x0003）参数在 12 字节头之后。second 优先，first 兜底。
+    private static func parseResponseParams(first: Data, second: Data) -> [UInt32] {
+        for data in [second, first] {
+            guard data.count >= 12 else { continue }
+            let type = UInt16(data[4]) | (UInt16(data[5]) << 8)
+            guard type == 0x0003 else { continue }
+            var params: [UInt32] = []
+            var offset = 12
+            while offset + 4 <= data.count {
+                params.append(UInt32(data[offset]) | (UInt32(data[offset + 1]) << 8)
+                    | (UInt32(data[offset + 2]) << 16) | (UInt32(data[offset + 3]) << 24))
+                offset += 4
+            }
+            return params
+        }
+        return []
+    }
+
     private func sendPTPDataCommand(opCode: UInt16, params: [UInt32] = [], completion: @escaping (Data?, UInt16?, String) -> Void) {
         guard let camera = activeCamera, isUsbConnected else {
             completion(nil, nil, "未连接相机")

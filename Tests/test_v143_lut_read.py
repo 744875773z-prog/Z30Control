@@ -1,4 +1,4 @@
-"""v1.0.44: LUT 页首屏状态+读取按钮、自动探针、相机槽位三态。"""
+"""v1.0.45: LUT 页首屏状态+读取按钮、自动探针、相机槽位三态。"""
 import os
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def read(rel): return open(os.path.join(ROOT,rel),encoding='utf-8').read()
@@ -23,7 +23,7 @@ check('只认LUT/B槽位不认C','slotIndex(base, prefix: "LUT")' in lut and 'sl
 check('底部旧探针按钮已移除','直连探针（只读）' not in lut)
 code='\n'.join(ln.split('//')[0] for ln in (lut+media).splitlines())
 check('无 DelCstPicCtrl/0x90CE','DelCstPicCtrl' not in code and '0x90CE' not in code)
-check('版本1.0.44/build45双处','MARKETING_VERSION: 1.0.44' in yml and 'CURRENT_PROJECT_VERSION: 45' in yml and '<string>1.0.44</string>' in plist and '<string>45</string>' in plist)
+check('版本1.0.45/build46双处','MARKETING_VERSION: 1.0.45' in yml and 'CURRENT_PROJECT_VERSION: 46' in yml and '<string>1.0.45</string>' in plist and '<string>46</string>' in plist)
 check('project.yml无info块',not any(ln.strip().startswith('info:') for ln in yml.splitlines() if not ln.strip().startswith('#')))
 print(f"\n{len(fails)} failures")
 raise SystemExit(1 if fails else 0)

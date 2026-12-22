@@ -1,4 +1,4 @@
-"""v1.0.44: LUT 只读深探针（DeviceInfo/存储/四变体/父目录遍历/可复制报告）。"""
+"""v1.0.45: LUT 只读深探针（DeviceInfo/存储/四变体/父目录遍历/可复制报告）。"""
 import os, re
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def read(rel): return open(os.path.join(ROOT, rel), encoding='utf-8').read()
@@ -11,7 +11,7 @@ media = read('Z30Control/Services/MediaSyncService.swift')
 lut = read('Z30Control/Views/LUT/LutCenterView.swift')
 usb = read('Z30Control/Services/UsbCameraManager.swift')
 yml = read('project.yml'); plist = read('Z30Control/Info.plist')
-probe = media[media.index('DeepLutProbeRunner'):]
+probe = media[media.index('DeepLutProbeRunner'):media.index('// MARK: - LUT 写入测试')]
 
 check('DeviceInfo只读命令', 'raw(0x1001' in probe and 'parseDeviceInfo' in probe)
 check('关键操作存在性报告', all(x in probe for x in ['SendObjectInfo', 'SendObject', 'GetObjectHandles', 'GetObjectInfo', 'DeleteObject', '0x100C', '0x100D', '0x100B']))
@@ -35,7 +35,7 @@ check('报告持久化', 'deepReport' in lut and 'camera-scan.json' in lut)
 check('首屏状态卡保留', lut.index('cameraStatusCard') < lut.index('slotGrid(kind:') and '读取相机 LUT' in lut)
 code = '\n'.join(ln.split('//')[0] for ln in (lut + media + usb).splitlines())
 check('无 DelCstPicCtrl/0x90CE', 'DelCstPicCtrl' not in code and '0x90CE' not in code)
-check('版本1.0.44/build45双处', 'MARKETING_VERSION: 1.0.44' in yml and 'CURRENT_PROJECT_VERSION: 45' in yml and '<string>1.0.44</string>' in plist and '<string>45</string>' in plist)
+check('版本1.0.45/build46双处', 'MARKETING_VERSION: 1.0.45' in yml and 'CURRENT_PROJECT_VERSION: 46' in yml and '<string>1.0.45</string>' in plist and '<string>46</string>' in plist)
 check('project.yml无info块', not any(ln.strip().startswith('info:') for ln in yml.splitlines() if not ln.strip().startswith('#')))
 print(f"\n{len(fails)} failures")
 raise SystemExit(1 if fails else 0)

@@ -148,6 +148,12 @@ public struct LutCenterView: View {
     @State private var probeReport: String = ""
     @State private var showProbeDetail = false
     @State private var copiedReport = false
+    @State private var writeRunning = false
+    @State private var writeProgress: String = ""
+    @State private var showWriteConfirm = false
+    @State private var writeReport: String = ""
+    @State private var showWriteDetail = false
+    @State private var copiedWriteReport = false
 
     private let photoPresets = [
         "富士 NC 经典负片", "富士 CC 经典正片", "富士 NN 怀旧负片", "富士 REALA ACE",
@@ -193,6 +199,16 @@ public struct LutCenterView: View {
             }
             .sheet(isPresented: $showPictCtrl) { PictCtrlView() }
             .sheet(isPresented: $showProbeDetail) { probeDetailSheet }
+            .sheet(isPresented: $showWriteDetail) { writeDetailSheet }
+            .actionSheet(isPresented: $showWriteConfirm) {
+                ActionSheet(
+                    title: Text("写入测试（可逆）"),
+                    message: Text("将通过 USB 分三阶段上传唯一命名的 64 字节测试文件（ZWLTEST1.TXT、ZWLTEST2.TXT、WLTEST99.YF4），逐个读回校验，只删除本测试创建并核对过名字的对象。不会碰现有照片和 LUT，永不删除 Z30/LUT 文件夹。任一阶段失败即停，并清理残留测试对象。"),
+                    buttons: [
+                        .destructive(Text("开始写入测试")) { runWriteTest() },
+                        .cancel(Text("取消"))
+                    ])
+            }
             .sheet(item: $selectedSlot) { slot in
                 LutSlotDetailView(slot: slot)
             }
@@ -240,29 +256,48 @@ public struct LutCenterView: View {
         let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"; return f.string(from: date)
     }
 
-    /// 首屏状态卡：连接状态 + 读取按钮，不用滚到 16 个槽位下面才找得到。
+    /// 首屏状态卡：连接状态 + 读取按钮 + 写入测试按钮，不用滚到槽位下面才找得到。
     private var cameraStatusCard: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Image(systemName: isCameraConnected ? "camera.fill" : "camera")
-                .foregroundColor(isCameraConnected ? NikonTheme.readyGreen : NikonTheme.textTertiary)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(statusTitle)
-                    .font(.system(size: 13, weight: .bold)).foregroundColor(NikonTheme.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("只读深探针，不上传、不删除")
-                    .font(.system(size: 11)).foregroundColor(NikonTheme.textTertiary)
-                if !probeReport.isEmpty {
-                    Button("探针详情") { showProbeDetail = true }
-                        .font(.system(size: 12, weight: .bold)).foregroundColor(NikonTheme.accentBlue)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: isCameraConnected ? "camera.fill" : "camera")
+                    .foregroundColor(isCameraConnected ? NikonTheme.readyGreen : NikonTheme.textTertiary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(writeRunning ? writeProgress : statusTitle)
+                        .font(.system(size: 13, weight: .bold)).foregroundColor(NikonTheme.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("读取是只读深探针；写入测试仅 USB，点按钮先确认")
+                        .font(.system(size: 11)).foregroundColor(NikonTheme.textTertiary)
+                    HStack(spacing: 14) {
+                        if !probeReport.isEmpty {
+                            Button("探针详情") { showProbeDetail = true }
+                                .font(.system(size: 12, weight: .bold)).foregroundColor(NikonTheme.accentBlue)
+                        }
+                        if !writeReport.isEmpty {
+                            Button("写入测试详情") { showWriteDetail = true }
+                                .font(.system(size: 12, weight: .bold)).foregroundColor(.orange)
+                        }
+                    }
                 }
+                Spacer(minLength: 6)
+                Button(probeRunning ? "读取中…" : "读取相机 LUT") { runProbe() }
+                    .font(.system(size: 14, weight: .bold)).foregroundColor(.white)
+                    .padding(.horizontal, 14).frame(height: 40)
+                    .background(probeRunning || writeRunning ? NikonTheme.textTertiary : NikonTheme.accentBlue)
+                    .cornerRadius(11)
+                    .disabled(probeRunning || writeRunning)
             }
-            Spacer(minLength: 6)
-            Button(probeRunning ? "读取中…" : "读取相机 LUT") { runProbe() }
-                .font(.system(size: 14, weight: .bold)).foregroundColor(.white)
-                .padding(.horizontal, 14).frame(height: 40)
-                .background(probeRunning ? NikonTheme.textTertiary : NikonTheme.accentBlue)
-                .cornerRadius(11)
-                .disabled(probeRunning)
+            Button(writeRunning ? "写入测试进行中…" : "写入测试（可逆）") { showWriteConfirm = true }
+                .font(.system(size: 14, weight: .bold))
+                .foregroundColor(usb.isUsbConnected && !writeRunning && !probeRunning ? .orange : NikonTheme.textTertiary)
+                .frame(maxWidth: .infinity).frame(height: 40)
+                .background(Color.orange.opacity(0.12)).cornerRadius(11)
+                .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.orange.opacity(0.5), lineWidth: 1))
+                .disabled(!usb.isUsbConnected || writeRunning || probeRunning)
+            if !usb.isUsbConnected {
+                Text("写入测试需要 USB 连接相机后才能点。")
+                    .font(.system(size: 11)).foregroundColor(NikonTheme.textTertiary)
+            }
         }
         .padding(12)
         .background(NikonTheme.surfaceCard).cornerRadius(14)
@@ -290,6 +325,46 @@ public struct LutCenterView: View {
             .navigationTitle("探针详情")
             .navigationBarTitleDisplayMode(.inline)
         }
+    }
+
+    /// 写入测试详情：纯文本报告，可复制或截图。
+    private var writeDetailSheet: some View {
+        NavigationView {
+            VStack(alignment: .leading, spacing: 12) {
+                TextEditor(text: .constant(writeReport.isEmpty ? "还没有写入测试报告。USB 连上相机后点「写入测试（可逆）」。" : writeReport))
+                    .font(.system(size: 12, design: .monospaced))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Button(copiedWriteReport ? "已复制" : "复制写入测试报告") {
+                    UIPasteboard.general.string = writeReport
+                    copiedWriteReport = true
+                }
+                .font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+                .frame(maxWidth: .infinity).frame(height: 46)
+                .background(Color.orange).cornerRadius(12)
+                .disabled(writeReport.isEmpty)
+            }
+            .padding(18)
+            .background(NikonTheme.bgPure.ignoresSafeArea())
+            .navigationTitle("写入测试详情")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private func runWriteTest() {
+        guard usb.isUsbConnected, !writeRunning, !probeRunning else { return }
+        writeRunning = true
+        copiedWriteReport = false
+        writeProgress = "写入测试：准备…"
+        MediaSyncService.shared.runLutWriteTest(progress: { text in
+            DispatchQueue.main.async { writeProgress = text }
+        }, completion: { result in
+            DispatchQueue.main.async {
+                writeRunning = false
+                writeReport = result.report
+                writeProgress = result.summary
+                showWriteDetail = true
+            }
+        })
     }
 
     private func autoProbeIfConnected() {
@@ -458,7 +533,7 @@ public struct LutCenterView: View {
     }
 
     private func runProbe() {
-        guard !probeRunning else { return }
+        guard !probeRunning, !writeRunning else { return }
         probeRunning = true
         probeError = nil
         MediaSyncService.shared.probeLutFoldersStructured { result in

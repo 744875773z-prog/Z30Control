@@ -1226,3 +1226,608 @@ extension MediaSyncService {
         probeLutFoldersStructured { completion($0.report) }
     }
 }
+
+// MARK: - LUT 写入测试（可逆，v1.0.45，USB only）
+
+/// 一次可逆写入测试的结果：report 可复制，summary 是 A/B/C 一行结论。
+public struct LutWriteTestResult {
+    public var report: String
+    public var summary: String
+}
+
+/// v1.0.45 分阶段可逆写入测试执行器。
+/// 安全红线（代码层强制，不靠界面文案）：
+/// - 只删本测试 SendObjectInfo 返回句柄、且 GetObjectInfo 文件名与唯一测试名
+///   完全一致的对象；删除前逐个核对句柄+文件名。
+/// - 允许删除的名字只有 ZWLTEST1.TXT / ZWLTEST2.TXT / WLTEST99.YF4 / ZWLTEST。
+/// - Z30、LUT 两个 Association 永远不删（哪怕是本测试新建的），
+///   LUT01–16 / B01–16 永远不碰。
+/// - 任一阶段硬失败即停后续阶段，但仍尝试清理已创建的测试对象。
+private final class LutWriteTestRunner {
+    typealias RawCommand = (UInt16, [UInt32], Data?,
+                            @escaping (Data?, UInt16?, [UInt32], String) -> Void) -> Void
+
+    private struct CreatedObject {
+        var handle: UInt32
+        var name: String
+        var isFolder: Bool
+    }
+
+    /// 唯一允许删除的名字集合。Z30 / LUT 不在其中，永远删不掉。
+    private static let deletableNames: Set<String> = [
+        "ZWLTEST1.TXT", "ZWLTEST2.TXT", "WLTEST99.YF4", "ZWLTEST"
+    ]
+
+    private let raw: RawCommand
+    private let progress: (String) -> Void
+    private var completion: ((LutWriteTestResult) -> Void)?
+    private var lines: [String] = []
+    private var storage: UInt32 = 0
+    private var dcimHandle: UInt32 = 0
+    private var photoFolderHandle: UInt32 = 0
+    private var rootFolders: [DeepProbeObject] = []
+    private var created: [CreatedObject] = []
+    private var stageA: Bool?
+    private var stageB: Bool?
+    private var stageC: Bool?
+    private var finished = false
+
+    init(raw: @escaping RawCommand, progress: @escaping (String) -> Void) {
+        self.raw = raw
+        self.progress = progress
+    }
+
+    func start(completion: @escaping (LutWriteTestResult) -> Void) {
+        self.completion = completion
+        lines.append("Z30Control LUT 写入测试报告（可逆，USB）")
+        lines.append("说明：只上传唯一命名的 64 字节测试文件，读回校验后只删本测试创建的对象；不碰现有照片/LUT，永不删除 Z30/LUT 文件夹。")
+        progress("写入测试：定位存储与照片文件夹…")
+        locateFolders()
+    }
+
+    // MARK: 定位：存储 + DCIM + 照片文件夹（枚举，不写死句柄）
+
+    private func locateFolders() {
+        raw(0x1004, [], nil) { [weak self] data, code, params, diag in
+            guard let self = self else { return }
+            self.logOp("GetStorageIDs", 0x1004, [], code, params, diag)
+            let ids = data.map { Self.parseUInt32Array($0) } ?? []
+            guard code == 0x2001, let first = ids.first else {
+                self.stageA = false
+                self.finish()
+                return
+            }
+            self.storage = first
+            self.lines.append("存储：\(Self.hex32(first))（共 \(ids.count) 个）")
+            self.enumerateFolders(parent: 0) { [weak self] folders in
+                guard let self = self else { return }
+                self.rootFolders = folders
+                self.lines.append("根目录文件夹：\(folders.map { "\($0.filename)=\(Self.hex32($0.handle))" }.joined(separator: "、"))")
+                guard let dcim = folders.first(where: { $0.filename.uppercased() == "DCIM" }) else {
+                    self.lines.append("没找到 DCIM 文件夹，阶段 A 无法进行。")
+                    self.stageA = false
+                    self.finish()
+                    return
+                }
+                self.dcimHandle = dcim.handle
+                self.enumerateFolders(parent: dcim.handle) { [weak self] subfolders in
+                    guard let self = self else { return }
+                    self.lines.append("DCIM 子文件夹：\(subfolders.map { "\($0.filename)=\(Self.hex32($0.handle))" }.joined(separator: "、"))")
+                    let photo = subfolders.first(where: { $0.filename.uppercased().contains("NZ") })
+                        ?? subfolders.first
+                    self.photoFolderHandle = photo?.handle ?? dcim.handle
+                    self.lines.append("照片文件夹：\(photo?.filename ?? "DCIM（兜底）") handle=\(Self.hex32(self.photoFolderHandle))")
+                    self.runStageA()
+                }
+            }
+        }
+    }
+
+    private func enumerateFolders(parent: UInt32, done: @escaping ([DeepProbeObject]) -> Void) {
+        raw(0x1007, [storage, 0x3001, parent], nil) { [weak self] data, code, params, diag in
+            guard let self = self else { done([]); return }
+            self.logOp("GetObjectHandles(Association,parent=\(Self.hex32(parent)))",
+                       0x1007, [self.storage, 0x3001, parent], code, params, diag)
+            let handles = data.map { Self.parseUInt32Array($0) } ?? []
+            self.readInfos(handles: handles, index: 0, collected: [], done: done)
+        }
+    }
+
+    private func readInfos(handles: [UInt32], index: Int,
+                           collected: [DeepProbeObject],
+                           done: @escaping ([DeepProbeObject]) -> Void) {
+        guard index < handles.count else { done(collected); return }
+        objectInfo(handle: handles[index], log: false) { [weak self] object, _ in
+            guard let self = self else { done(collected); return }
+            var next = collected
+            if let object = object { next.append(object) }
+            self.readInfos(handles: handles, index: index + 1, collected: next, done: done)
+        }
+    }
+
+    private func objectInfo(handle: UInt32, log: Bool,
+                            done: @escaping (DeepProbeObject?, UInt16?) -> Void) {
+        raw(0x1008, [handle], nil) { [weak self] data, code, params, diag in
+            guard let self = self else { done(nil, code); return }
+            if log { self.logOp("GetObjectInfo(\(Self.hex32(handle)))", 0x1008, [handle], code, params, diag) }
+            let object = data.flatMap {
+                Self.parseObjectInfo($0, handle: handle, fallbackStorage: self.storage)
+            }
+            done(object, code)
+        }
+    }
+
+    // MARK: 阶段 A：照片文件夹上传小文件 → 读回 → 删除
+
+    private func runStageA() {
+        progress("写入测试阶段 A：照片文件夹上传 ZWLTEST1.TXT…")
+        lines.append("")
+        lines.append("[阶段 A] 照片文件夹上传 64 字节 ZWLTEST1.TXT")
+        createFile(name: "ZWLTEST1.TXT", parent: photoFolderHandle) { [weak self] handle in
+            guard let self = self else { return }
+            guard let handle = handle else {
+                self.stageA = false
+                self.finish()
+                return
+            }
+            self.deleteVerified(handle: handle, name: "ZWLTEST1.TXT") { [weak self] ok in
+                guard let self = self else { return }
+                self.stageA = ok
+                self.lines.append("阶段 A \(ok ? "通过" : "失败（删除/确认消失未完成）")")
+                if ok { self.runStageB() } else { self.finish() }
+            }
+        }
+    }
+
+    // MARK: 阶段 B：DCIM 下建 ZWLTEST 文件夹 → 内传文件 → 全删
+
+    private func runStageB() {
+        progress("写入测试阶段 B：建 ZWLTEST 文件夹…")
+        lines.append("")
+        lines.append("[阶段 B] DCIM 下新建 Association 文件夹 ZWLTEST，内传 ZWLTEST2.TXT")
+        createFolder(name: "ZWLTEST", parent: dcimHandle, registerDeletable: true) { [weak self] folder in
+            guard let self = self else { return }
+            guard let folder = folder else {
+                self.stageB = false
+                self.finish()
+                return
+            }
+            self.createFile(name: "ZWLTEST2.TXT", parent: folder) { [weak self] file in
+                guard let self = self else { return }
+                guard let file = file else {
+                    self.stageB = false
+                    self.finish()
+                    return
+                }
+                self.deleteVerified(handle: file, name: "ZWLTEST2.TXT") { [weak self] fileOK in
+                    guard let self = self else { return }
+                    guard fileOK else {
+                        self.stageB = false
+                        self.finish()
+                        return
+                    }
+                    // 文件夹只在确认已空 + 名字核对后才删（deleteVerified 内强制）。
+                    self.deleteVerified(handle: folder, name: "ZWLTEST") { [weak self] folderOK in
+                        guard let self = self else { return }
+                        self.stageB = folderOK
+                        self.lines.append("阶段 B \(folderOK ? "通过" : "失败（ZWLTEST 文件夹未删净）")")
+                        if folderOK { self.runStageC() } else { self.finish() }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: 阶段 C：Z30/LUT 路径（永不删这两个文件夹，只删测试文件）
+
+    private func runStageC() {
+        progress("写入测试阶段 C：尝试 Z30/LUT 路径…")
+        lines.append("")
+        lines.append("[阶段 C] 解析/创建根目录 Z30 → LUT，内传 WLTEST99.YF4（永不删除 Z30/LUT 文件夹）")
+        resolveOrCreateFolder(name: "Z30", parent: 0, existing: rootFolders) { [weak self] z30 in
+            guard let self = self else { return }
+            guard let z30 = z30 else {
+                self.stageC = false
+                self.lines.append("阶段 C 失败：拿不到 Z30 文件夹句柄。")
+                self.finish()
+                return
+            }
+            self.enumerateFolders(parent: z30) { [weak self] subfolders in
+                guard let self = self else { return }
+                self.lines.append("Z30 子文件夹：\(subfolders.map { "\($0.filename)=\(Self.hex32($0.handle))" }.joined(separator: "、"))")
+                self.resolveOrCreateFolder(name: "LUT", parent: z30, existing: subfolders) { [weak self] lut in
+                    guard let self = self else { return }
+                    guard let lut = lut else {
+                        self.stageC = false
+                        self.lines.append("阶段 C 失败：拿不到 LUT 文件夹句柄。")
+                        self.finish()
+                        return
+                    }
+                    self.createFile(name: "WLTEST99.YF4", parent: lut) { [weak self] file in
+                        guard let self = self else { return }
+                        guard let file = file else {
+                            self.stageC = false
+                            self.finish()
+                            return
+                        }
+                        self.deleteVerified(handle: file, name: "WLTEST99.YF4") { [weak self] ok in
+                            guard let self = self else { return }
+                            self.stageC = ok
+                            self.lines.append("阶段 C \(ok ? "通过" : "失败（测试文件未删净）")")
+                            self.finish()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func resolveOrCreateFolder(name: String, parent: UInt32,
+                                       existing: [DeepProbeObject],
+                                       done: @escaping (UInt32?) -> Void) {
+        if let found = existing.first(where: { $0.filename.uppercased() == name }) {
+            lines.append("\(name) 文件夹已在 PTP 枚举中可见：handle=\(Self.hex32(found.handle))（不删除）")
+            done(found.handle)
+            return
+        }
+        lines.append("\(name) 文件夹枚举不可见，尝试 SendObjectInfo 创建 Association（parent=\(Self.hex32(parent))）…")
+        // registerDeletable=false：Z30/LUT 永不进入可删除清单。
+        createFolder(name: name, parent: parent, registerDeletable: false, done: done)
+    }
+
+    // MARK: 上传文件 / 建文件夹
+
+    /// SendObjectInfo + SendObject + GetObjectInfo 核对 + GetObject 读回逐字节比对。
+    /// 成功回新句柄（已登记可删除）；任一步失败回 nil，已创建对象留待清理。
+    private func createFile(name: String, parent: UInt32, done: @escaping (UInt32?) -> Void) {
+        let payload = Self.testPayload(name: name)
+        let dataset = Self.objectInfoDataset(storage: storage, format: 0x3000,
+                                             size: UInt32(payload.count), parent: parent,
+                                             associationType: 0, filename: name)
+        lines.append("上传 \(name)（\(payload.count) 字节，format=0x3000 Undefined）到 parent=\(Self.hex32(parent))")
+        raw(0x100C, [storage, parent], dataset) { [weak self] _, code, params, diag in
+            guard let self = self else { done(nil); return }
+            self.logOp("SendObjectInfo(\(name))", 0x100C, [self.storage, parent], code, params, diag)
+            guard code == 0x2001 else {
+                self.lines.append("SendObjectInfo 被拒：响应 \(Self.codeText(code))，\(name) 未创建。")
+                done(nil)
+                return
+            }
+            guard params.count >= 3, params[2] != 0 else {
+                self.lines.append("SendObjectInfo 响应 OK 但没返回新句柄（参数 \(params.count) 个）；按安全规则不猜句柄、不删除，停止本阶段。")
+                done(nil)
+                return
+            }
+            let handle = params[2]
+            self.lines.append("相机返回新句柄：storage=\(Self.hex32(params[0])) parent=\(Self.hex32(params[1])) handle=\(Self.hex32(handle))")
+            self.created.append(CreatedObject(handle: handle, name: name, isFolder: false))
+            self.raw(0x100D, [], payload) { [weak self] _, sendCode, sendParams, sendDiag in
+                guard let self = self else { done(nil); return }
+                self.logOp("SendObject(\(name))", 0x100D, [], sendCode, sendParams, sendDiag)
+                guard sendCode == 0x2001 else {
+                    self.lines.append("SendObject 被拒：响应 \(Self.codeText(sendCode))。")
+                    done(nil)
+                    return
+                }
+                self.objectInfo(handle: handle, log: true) { [weak self] object, infoCode in
+                    guard let self = self else { done(nil); return }
+                    guard infoCode == 0x2001, let object = object else {
+                        self.lines.append("上传后 GetObjectInfo 读不到 \(name)。")
+                        done(nil)
+                        return
+                    }
+                    self.lines.append("GetObjectInfo 核对：filename=\(object.filename) size=\(object.compressedSize) format=\(Self.hex16(object.format)) parent=\(Self.hex32(object.parentObject))")
+                    guard object.filename.uppercased() == name.uppercased(),
+                          object.compressedSize == UInt32(payload.count) else {
+                        self.lines.append("文件名/大小与预期不符，停止本阶段（清理时仍按名字核对后删除）。")
+                        done(nil)
+                        return
+                    }
+                    self.raw(0x1009, [handle], nil) { [weak self] data, getCode, getParams, getDiag in
+                        guard let self = self else { done(nil); return }
+                        self.logOp("GetObject(\(name))", 0x1009, [handle], getCode, getParams, getDiag)
+                        guard getCode == 0x2001, let data = data, data == payload else {
+                            self.lines.append("读回校验失败：响应 \(Self.codeText(getCode))，读回 \(data?.count ?? 0) 字节，逐字节比对\(data == payload ? "一致" : "不一致")。")
+                            done(nil)
+                            return
+                        }
+                        self.lines.append("读回 \(data.count) 字节，逐字节一致。")
+                        done(handle)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Association 文件夹创建：SendObjectInfo 即完成，不发 SendObject。
+    private func createFolder(name: String, parent: UInt32, registerDeletable: Bool,
+                              done: @escaping (UInt32?) -> Void) {
+        let dataset = Self.objectInfoDataset(storage: storage, format: 0x3001,
+                                             size: 0, parent: parent,
+                                             associationType: 1, filename: name)
+        lines.append("创建文件夹 \(name)（format=0x3001 Association，associationType=1 GenericFolder）parent=\(Self.hex32(parent))")
+        raw(0x100C, [storage, parent], dataset) { [weak self] _, code, params, diag in
+            guard let self = self else { done(nil); return }
+            self.logOp("SendObjectInfo(文件夹 \(name))", 0x100C, [self.storage, parent], code, params, diag)
+            guard code == 0x2001 else {
+                self.lines.append("创建文件夹 \(name) 被拒：响应 \(Self.codeText(code))。")
+                done(nil)
+                return
+            }
+            guard params.count >= 3, params[2] != 0 else {
+                self.lines.append("创建文件夹 \(name) 响应 OK 但没返回句柄（参数 \(params.count) 个），停止本阶段。")
+                done(nil)
+                return
+            }
+            let handle = params[2]
+            self.lines.append("文件夹 \(name) 句柄=\(Self.hex32(handle))（storage=\(Self.hex32(params[0])) parent=\(Self.hex32(params[1]))）")
+            if registerDeletable {
+                self.created.append(CreatedObject(handle: handle, name: name, isFolder: true))
+            }
+            self.objectInfo(handle: handle, log: true) { [weak self] object, infoCode in
+                guard let self = self else { done(nil); return }
+                if let object = object {
+                    self.lines.append("GetObjectInfo 核对：filename=\(object.filename) format=\(Self.hex16(object.format)) associationType=\(object.associationType) parent=\(Self.hex32(object.parentObject))")
+                } else {
+                    self.lines.append("文件夹 \(name) GetObjectInfo 未解析（响应 \(Self.codeText(infoCode))），继续以返回句柄为准。")
+                }
+                done(handle)
+            }
+        }
+    }
+
+    // MARK: 安全删除（唯一删除入口）
+
+    /// 删除前三重核对：句柄必须在本测试创建清单里、名字必须在允许集合、
+    /// GetObjectInfo 文件名必须与预期完全一致；文件夹还必须确认已空。
+    /// Z30 / LUT 名字被显式拒绝，永远删不掉。
+    private func deleteVerified(handle: UInt32, name: String, done: @escaping (Bool) -> Void) {
+        let upper = name.uppercased()
+        guard upper != "Z30", upper != "LUT", Self.deletableNames.contains(upper) else {
+            lines.append("拒绝删除 \(name)：不在允许删除的测试名集合内（Z30/LUT 永不删除）。")
+            done(false)
+            return
+        }
+        guard let entry = created.first(where: { $0.handle == handle && $0.name.uppercased() == upper }) else {
+            lines.append("拒绝删除 \(name) handle=\(Self.hex32(handle))：不在本测试创建清单里。")
+            done(false)
+            return
+        }
+        objectInfo(handle: handle, log: true) { [weak self] object, code in
+            guard let self = self else { done(false); return }
+            guard code == 0x2001, let object = object,
+                  object.filename.uppercased() == upper else {
+                self.lines.append("删除前核对失败：GetObjectInfo 文件名=\(object?.filename ?? "读不到")，预期 \(name)，不删除。")
+                done(false)
+                return
+            }
+            if entry.isFolder {
+                self.raw(0x1007, [self.storage, 0, handle], nil) { [weak self] data, listCode, listParams, listDiag in
+                    guard let self = self else { done(false); return }
+                    self.logOp("GetObjectHandles(查 \(name) 是否已空)", 0x1007,
+                               [self.storage, 0, handle], listCode, listParams, listDiag)
+                    let children = data.map { Self.parseUInt32Array($0) } ?? []
+                    guard listCode == 0x2001, children.isEmpty else {
+                        self.lines.append("文件夹 \(name) 未确认已空（子对象 \(children.count) 个），不删除。")
+                        done(false)
+                        return
+                    }
+                    self.performDelete(handle: handle, name: name, done: done)
+                }
+            } else {
+                self.performDelete(handle: handle, name: name, done: done)
+            }
+        }
+    }
+
+    private func performDelete(handle: UInt32, name: String, done: @escaping (Bool) -> Void) {
+        raw(0x100B, [handle], nil) { [weak self] _, code, params, diag in
+            guard let self = self else { done(false); return }
+            self.logOp("DeleteObject(\(name))", 0x100B, [handle], code, params, diag)
+            guard code == 0x2001 else {
+                self.lines.append("DeleteObject \(name) 被拒：响应 \(Self.codeText(code))。")
+                done(false)
+                return
+            }
+            self.objectInfo(handle: handle, log: true) { [weak self] object, infoCode in
+                guard let self = self else { done(false); return }
+                let gone = infoCode != 0x2001 || object == nil
+                if gone {
+                    self.created.removeAll { $0.handle == handle }
+                    self.lines.append("\(name) 已删除并确认消失（GetObjectInfo 响应 \(Self.codeText(infoCode))）。")
+                } else {
+                    self.lines.append("\(name) DeleteObject 回 OK 但 GetObjectInfo 仍能读到，未确认消失。")
+                }
+                done(gone)
+            }
+        }
+    }
+
+    // MARK: 清理与收尾
+
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        cleanup(index: created.count - 1) { [weak self] in
+            guard let self = self else { return }
+            let summary = self.summaryText()
+            self.lines.append("")
+            self.lines.append(summary)
+            self.lines.append("说明：本测试只删自己创建并逐个核对过名字的测试对象；Z30/LUT 文件夹与现有照片/LUT 未被删除或覆盖。")
+            self.progress(summary)
+            self.completion?(LutWriteTestResult(report: self.lines.joined(separator: "\n"),
+                                                summary: summary))
+            self.completion = nil
+        }
+    }
+
+    /// 逆序清理仍登记在案的测试对象（文件先于其文件夹）。
+    private func cleanup(index: Int, done: @escaping () -> Void) {
+        guard index >= 0, index < created.count else { done(); return }
+        let entry = created[index]
+        lines.append("清理：尝试删除残留测试对象 \(entry.name) handle=\(Self.hex32(entry.handle))")
+        deleteVerified(handle: entry.handle, name: entry.name) { [weak self] _ in
+            guard let self = self else { done(); return }
+            self.cleanup(index: min(index - 1, self.created.count - 1), done: done)
+        }
+    }
+
+    private func summaryText() -> String {
+        func text(_ value: Bool?) -> String {
+            guard let value = value else { return "未跑" }
+            return value ? "通过" : "失败"
+        }
+        let conclusion: String
+        if stageC == true {
+            conclusion = "可直连上传到 Z30/LUT"
+        } else if stageA == true && stageB == true {
+            conclusion = "只能写 DCIM（Z30/LUT 路径未通）"
+        } else if stageA == true {
+            conclusion = "只能写 DCIM 照片目录（建文件夹未通）"
+        } else {
+            conclusion = "相机拒绝写入"
+        }
+        return "汇总：A \(text(stageA))，B \(text(stageB))，C \(text(stageC))。结论：\(conclusion)。"
+    }
+
+    // MARK: 数据集与解析工具
+
+    /// 标准 ObjectInfo 数据集：52 字节固定头 + 文件名/日期/关键词 PTP 字符串，
+    /// 字段偏移与深探针解析器一致。
+    private static func objectInfoDataset(storage: UInt32, format: UInt16, size: UInt32,
+                                          parent: UInt32, associationType: UInt16,
+                                          filename: String) -> Data {
+        var data = Data()
+        func u16(_ value: UInt16) { var v = value.littleEndian; data.append(Data(bytes: &v, count: 2)) }
+        func u32(_ value: UInt32) { var v = value.littleEndian; data.append(Data(bytes: &v, count: 4)) }
+        u32(storage)          // 0  StorageID
+        u16(format)           // 4  ObjectFormat
+        u16(0)                // 6  ProtectionStatus
+        u32(size)             // 8  ObjectCompressedSize
+        u16(0)                // 12 ThumbFormat
+        u32(0)                // 14 ThumbCompressedSize
+        u32(0)                // 18 ThumbPixWidth
+        u32(0)                // 22 ThumbPixHeight
+        u32(0)                // 26 ImagePixWidth
+        u32(0)                // 30 ImagePixHeight
+        u32(0)                // 34 ImageBitDepth
+        u32(parent)           // 38 ParentObject
+        u16(associationType)  // 42 AssociationType
+        u32(0)                // 44 AssociationDesc
+        u32(0)                // 48 SequenceNumber
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss"
+        let now = formatter.string(from: Date())
+        data.append(ptpString(filename))  // 52 Filename
+        data.append(ptpString(now))       // CaptureDate
+        data.append(ptpString(now))       // ModificationDate
+        data.append(ptpString(""))        // Keywords
+        return data
+    }
+
+    /// PTP 字符串：首字节为字符数（含结尾空字符），UTF-16LE。
+    private static func ptpString(_ text: String) -> Data {
+        if text.isEmpty { return Data([0]) }
+        var data = Data([UInt8(text.utf16.count + 1)])
+        data.append(text.data(using: .utf16LittleEndian) ?? Data())
+        data.append(Data([0, 0]))
+        return data
+    }
+
+    private static func testPayload(name: String) -> Data {
+        var text = "Z30Control write test \(name)\n"
+        while text.utf8.count < 64 { text += "." }
+        return Data(text.utf8.prefix(64))
+    }
+
+    private func logOp(_ name: String, _ op: UInt16, _ params: [UInt32],
+                       _ code: UInt16?, _ responseParams: [UInt32], _ diag: String) {
+        var line = "\(name) \(Self.hex16(op))"
+        if !params.isEmpty {
+            line += " 参数 [" + params.map { Self.hex32($0) }.joined(separator: ", ") + "]"
+        }
+        line += "：响应 \(Self.codeText(code))"
+        if !responseParams.isEmpty {
+            line += "，返回参数 [" + responseParams.map { Self.hex32($0) }.joined(separator: ", ") + "]"
+        }
+        line += "（\(diag)）"
+        lines.append(line)
+    }
+
+    private static func hex16(_ value: UInt16) -> String { String(format: "0x%04X", value) }
+    private static func hex32(_ value: UInt32) -> String { String(format: "0x%08X", value) }
+    private static func codeText(_ code: UInt16?) -> String {
+        guard let code = code else { return "无响应码" }
+        return hex16(code) + (code == 0x2001 ? " OK" : "")
+    }
+    private static func u16(_ data: Data, _ offset: Int) -> UInt16? {
+        guard offset + 2 <= data.count else { return nil }
+        return UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
+    }
+    private static func u32(_ data: Data, _ offset: Int) -> UInt32? {
+        guard offset + 4 <= data.count else { return nil }
+        return UInt32(data[offset]) | (UInt32(data[offset + 1]) << 8)
+            | (UInt32(data[offset + 2]) << 16) | (UInt32(data[offset + 3]) << 24)
+    }
+    private static func ptpString(_ data: Data, _ offset: Int) -> (String, Int)? {
+        guard offset < data.count else { return nil }
+        let count = Int(data[offset])
+        if count == 0 { return ("", offset + 1) }
+        let bytes = count * 2
+        guard offset + 1 + bytes <= data.count else { return nil }
+        let raw = data.subdata(in: (offset + 1)..<(offset + 1 + bytes))
+        guard let text = String(data: raw, encoding: .utf16LittleEndian) else { return nil }
+        return (text.trimmingCharacters(in: .controlCharacters), offset + 1 + bytes)
+    }
+    private static func parseUInt32Array(_ data: Data) -> [UInt32] {
+        guard let count = u32(data, 0) else { return [] }
+        var result: [UInt32] = []
+        var offset = 4
+        for _ in 0..<count {
+            guard let value = u32(data, offset) else { break }
+            result.append(value)
+            offset += 4
+        }
+        return result
+    }
+    private static func parseObjectInfo(_ data: Data, handle: UInt32,
+                                        fallbackStorage: UInt32) -> DeepProbeObject? {
+        guard data.count >= 53,
+              let storage = u32(data, 0), let format = u16(data, 4),
+              let protection = u16(data, 6), let size = u32(data, 8),
+              let parent = u32(data, 38), let associationType = u16(data, 42),
+              let associationDesc = u32(data, 44),
+              let (filename, _) = ptpString(data, 52), !filename.isEmpty else { return nil }
+        _ = fallbackStorage
+        return DeepProbeObject(handle: handle, storageID: storage, format: format,
+                               protection: protection, compressedSize: size,
+                               parentObject: parent, associationType: associationType,
+                               associationDesc: associationDesc, filename: filename,
+                               captureDate: "", modificationDate: "")
+    }
+}
+
+extension MediaSyncService {
+    /// v1.0.45 可逆写入测试：USB only，界面确认后才调用。
+    /// Wi-Fi 不跑（写入路径未验证，避免半成品对象留在卡里）。
+    public func runLutWriteTest(progress: @escaping (String) -> Void,
+                                completion: @escaping (LutWriteTestResult) -> Void) {
+        guard UsbCameraManager.shared.isUsbConnected else {
+            let summary = "汇总：A 未跑，B 未跑，C 未跑。结论：写入测试只支持 USB 连接。"
+            completion(LutWriteTestResult(
+                report: "Z30Control LUT 写入测试报告（可逆，USB）\n未连接 USB 相机，未发送任何写入命令。\n\(summary)",
+                summary: summary))
+            return
+        }
+        UsbCameraManager.shared.pauseLiveViewFetching()
+        let runner = LutWriteTestRunner(raw: { opCode, params, outData, done in
+            UsbCameraManager.shared.sendRawPTPCommand(opCode: opCode, params: params,
+                                                      outData: outData, completion: done)
+        }, progress: progress)
+        runner.start { result in
+            DispatchQueue.main.async { UsbCameraManager.shared.resumeLiveViewFetching() }
+            completion(result)
+            _ = runner
+        }
+    }
+}
