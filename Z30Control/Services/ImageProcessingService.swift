@@ -8,10 +8,16 @@ public enum ImageProcessingService {
     public static func decodeImage(data: Data, filename: String, maxDimension: CGFloat = 4096) -> UIImage? {
         let ext = (filename as NSString).pathExtension.lowercased()
         if ext == "nef" || ext == "dng" {
-            if let raw = CIRAWFilter(imageData: data, options: nil),
-               let output = raw.outputImage,
-               let cg = context.createCGImage(output, from: output.extent) {
-                return downscale(UIImage(cgImage: cg), maxDimension: maxDimension)
+            if #available(iOS 15.0, *) {
+                if let raw = CIRAWFilter(imageData: data, options: nil),
+                   let output = raw.outputImage,
+                   let cg = context.createCGImage(output, from: output.extent) {
+                    return downscale(UIImage(cgImage: cg), maxDimension: maxDimension)
+                }
+            }
+            // iOS 14 没有 CIRAWFilter：退回系统图片解码（可能只有 NEF 内嵌预览）
+            if let image = UIImage(data: data) {
+                return downscale(image, maxDimension: maxDimension)
             }
             return nil
         }
