@@ -19,6 +19,10 @@ public struct Z30ControlApp: App {
         WindowGroup {
             RootTabView()
                 .preferredColorScheme(themeManager.colorScheme)
+                .onOpenURL { url in
+                    // v1.0.51 备用导入：文件 App 里共享/打开 .YF4 到本 App。
+                    LutLibraryStore.shared.receiveExternalFile(url)
+                }
         }
     }
 }

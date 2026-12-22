@@ -17,9 +17,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.50</string>
+    <string>1.0.51</string>
     <key>CFBundleVersion</key>
-    <string>51</string>
+    <string>52</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     
@@ -76,5 +76,66 @@
     <!-- 浅色工业级明亮外观 -->
     <key>UIUserInterfaceStyle</key>
     <string>Light</string>
+
+    <!-- v1.0.51 备用导入通道：在「文件」App 里长按 .YF4/.cube/.NP3 可共享到本 App -->
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>LUT 文件</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.z30control.yf4</string>
+                <string>com.z30control.cube</string>
+                <string>com.z30control.np3</string>
+            </array>
+        </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.z30control.yf4</string>
+            <key>UTTypeDescription</key>
+            <string>WonderLantern LUT</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array><string>YF4</string></array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.z30control.cube</string>
+            <key>UTTypeDescription</key>
+            <string>CUBE LUT</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array><string>cube</string></array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.z30control.np3</string>
+            <key>UTTypeDescription</key>
+            <string>Nikon Picture Control</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array><string>NP3</string></array>
+            </dict>
+        </dict>
+    </array>
 </dict>
 </plist>

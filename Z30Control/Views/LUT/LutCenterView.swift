@@ -33,8 +33,46 @@ public final class LutLibraryStore: ObservableObject {
     @Published public var photoSlots: [LutSlotRecord] = []
     @Published public var cloudSlots: [LutSlotRecord] = []
     @Published public var lastCameraScan: LutCameraScan?
+    /// v1.0.51 备用导入通道：从「文件」App 共享/打开进来的 .YF4 先落到
+    /// Documents/InboxImports，槽位详情里点「导入已接收文件」即可，不依赖文件选择器。
+    @Published public var pendingImportName: String?
 
-    private init() { load(); loadCameraScan() }
+    private init() { load(); loadCameraScan(); refreshPendingImport() }
+
+    public var inboxDir: URL {
+        let dir = documents.appendingPathComponent("InboxImports", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+    public var pendingImportURL: URL? {
+        guard let name = pendingImportName else { return nil }
+        return inboxDir.appendingPathComponent(name)
+    }
+    public func refreshPendingImport() {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: inboxDir.path)) ?? []
+        pendingImportName = files.filter { ["YF4", "CUBE", "NP3"].contains(($0 as NSString).pathExtension.uppercased()) }.sorted().first
+    }
+    /// onOpenURL 入口：把外部打开的文件拷进 InboxImports（64MB 后台拷贝，不卡主线程）。
+    public func receiveExternalFile(_ url: URL) {
+        let ext = url.pathExtension.uppercased()
+        guard ["YF4", "CUBE", "NP3"].contains(ext) else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        let dest = inboxDir.appendingPathComponent(url.lastPathComponent)
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
+                try FileManager.default.copyItem(at: url, to: dest)
+                DispatchQueue.main.async { self.pendingImportName = dest.lastPathComponent }
+            } catch {
+                DispatchQueue.main.async { self.refreshPendingImport() }
+            }
+        }
+    }
+    public func clearPendingImport() {
+        if let url = pendingImportURL { try? FileManager.default.removeItem(at: url) }
+        refreshPendingImport()
+    }
 
     private var documents: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -116,6 +154,10 @@ public final class LutLibraryStore: ObservableObject {
         if let data = try? JSONEncoder().encode(all) { try? data.write(to: storeURL) }
     }
     public func update(_ record: LutSlotRecord) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { self.update(record) }
+            return
+        }
         if record.kind == "photo" { photoSlots[record.index - 1] = record }
         else { cloudSlots[record.index - 1] = record }
         save()
@@ -224,6 +266,17 @@ public struct LutCenterView: View {
 
                 cameraStatusCard
                     .padding(.horizontal, 18)
+
+                if let pending = store.pendingImportName {
+                    Text("已收到文件 \(pending)，点任意槽位进去，点「导入已接收文件」。")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(NikonTheme.accentBlue)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(NikonTheme.accentBlueLight)
+                        .cornerRadius(10)
+                        .padding(.horizontal, 18)
+                }
 
                 if segment == 0 {
                     slotGrid(kind: "photo", slots: store.photoSlots)
@@ -734,8 +787,14 @@ private struct LutSlotDetailView: View {
     var body: some View {
         NavigationView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(slot.kind == "photo" ? String(format: "LUT %02d", slot.index) : String(format: "B%02d", slot.index))
-                    .font(.system(size: 24, weight: .black, design: .monospaced))
+                HStack(alignment: .firstTextBaseline) {
+                    Text(slot.kind == "photo" ? String(format: "LUT %02d", slot.index) : String(format: "B%02d", slot.index))
+                        .font(.system(size: 24, weight: .black, design: .monospaced))
+                    Spacer()
+                    Text(Self.appVersionLabel)
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundColor(NikonTheme.textTertiary)
+                }
                 TextField("名字", text: $slot.name)
                     .textFieldStyle(RoundedBorderTextFieldStyle())
                 Text(slot.fileName == nil ? "还没有文件" : "文件：\(slot.fileName ?? "")")
@@ -753,6 +812,17 @@ private struct LutSlotDetailView: View {
                         .padding(10)
                         .background(NikonTheme.accentBlueLight)
                         .cornerRadius(10)
+                }
+
+                if let pending = store.pendingImportName, let pendingURL = store.pendingImportURL {
+                    Button("导入已接收文件：\(pending)") {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        importPickedFile(pendingURL, clearPendingOnSuccess: true)
+                    }
+                    .font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+                    .frame(maxWidth: .infinity).frame(height: 46)
+                    .background(Color.green).cornerRadius(12)
+                    .disabled(uploader.isUploading)
                 }
 
                 if slot.kind == "photo" {
@@ -810,6 +880,8 @@ private struct LutSlotDetailView: View {
                 }
                 .foregroundColor(.red)
                 .disabled(uploader.isUploading)
+                Text("导入没反应时的备用办法：在「文件」App 里长按 .YF4 → 共享 → Z30 影控，再回这里点「导入已接收文件」。")
+                    .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
                 Text("USB 上传走 Wonder Lantern 私有 ptp-xfer 通道（0x9FF2–0x9FF5），需卡上是带 lut01–16 目标的自定义 -ptp WL.PATCH。传完带 CRC-32 校验并自动替换目标槽位。")
                     .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
                 Spacer()
@@ -836,22 +908,39 @@ private struct LutSlotDetailView: View {
         }
     }
 
+    /// 详情页右上角版本号，直接读 Bundle，截图就能确认装的是哪一版。
+    private static var appVersionLabel: String {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        return "v\(v) (\(b))"
+    }
+
     private func presentPicker() {
+        // 先震动+横幅，证明点击已触发；延后呈现，让横幅先渲染、sheet 动画先落稳。
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         message = "正在打开文件选择…"
-        LutDocumentPickerPresenter.shared.present { url in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            LutDocumentPickerPresenter.shared.present { url, error in
+                DispatchQueue.main.async {
+                    if let error = error { message = error; return }
+                    guard let url = url else { message = "已取消选择文件。"; return }
+                    importPickedFile(url)
+                }
+            }
+        }
+    }
+
+    private func importPickedFile(_ url: URL, clearPendingOnSuccess: Bool = false) {
+        message = "正在导入 \(url.lastPathComponent)…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = store.importFile(from: url, kind: slot.kind, index: slot.index)
             DispatchQueue.main.async {
-                guard let url = url else { message = nil; return }
-                message = "正在导入 \(url.lastPathComponent)…"
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let ok = store.importFile(from: url, kind: slot.kind, index: slot.index)
-                    DispatchQueue.main.async {
-                        if ok {
-                            slot = slot.kind == "photo" ? store.photoSlots[slot.index - 1] : store.cloudSlots[slot.index - 1]
-                            message = "已导入 \(url.lastPathComponent)，点下面绿色按钮上传。"
-                        } else {
-                            message = "导入失败，文件可能读不了，请重试。"
-                        }
-                    }
+                if ok {
+                    slot = slot.kind == "photo" ? store.photoSlots[slot.index - 1] : store.cloudSlots[slot.index - 1]
+                    if clearPendingOnSuccess { store.clearPendingImport() }
+                    message = "已导入 \(url.lastPathComponent)，点下面绿色按钮上传。"
+                } else {
+                    message = "导入失败，文件可能读不了，请重试。"
                 }
             }
         }
@@ -882,35 +971,83 @@ private struct LutSlotDetailView: View {
 
 /// UIKit 直呈文件选择器：槽位详情本身是 sheet，里面再套 SwiftUI .sheet 会无反应，
 /// 所以从最顶层 VC 直接 present UIDocumentPickerViewController。
+/// v1.0.51 加固：呈现失败/取消都通过回调把原因写回横幅，绝不静默无反应。
 private final class LutDocumentPickerPresenter: NSObject, UIDocumentPickerDelegate {
     static let shared = LutDocumentPickerPresenter()
-    private var onPick: ((URL?) -> Void)?
+    private var onResult: ((URL?, String?) -> Void)?
+    private var presenting = false
 
-    func present(onPick: @escaping (URL?) -> Void) {
-        self.onPick = onPick
+    private static let fallbackHint = "可用备用办法：在「文件」App 里长按 .YF4 → 共享 → Z30 影控，再回槽位页点「导入已接收文件」。"
+
+    func present(onResult: @escaping (URL?, String?) -> Void) {
+        if presenting {
+            onResult(nil, "文件选择器已经打开了，请先选文件或取消。")
+            return
+        }
+        self.onResult = onResult
+        presenting = true
+        attemptPresent(retries: 6)
+    }
+
+    private func attemptPresent(retries: Int) {
+        guard let top = Self.topViewController() else {
+            if retries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.attemptPresent(retries: retries - 1) }
+            } else {
+                finish(nil, "打开失败：找不到可呈现的窗口。" + Self.fallbackHint)
+            }
+            return
+        }
+        // 顶层 VC 还在呈现/消失动画中时 present 会被系统静默吞掉，等它落稳再试。
+        if top.isBeingPresented || top.isBeingDismissed || top is UIAlertController {
+            if retries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.attemptPresent(retries: retries - 1) }
+            } else {
+                finish(nil, "打开失败：当前页面正忙（\(type(of: top))）。" + Self.fallbackHint)
+            }
+            return
+        }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.data], asCopy: true)
         picker.delegate = self
         picker.allowsMultipleSelection = false
-        guard let top = Self.topViewController() else { onPick(nil); return }
-        top.present(picker, animated: true, completion: nil)
+        picker.modalPresentationStyle = .fullScreen
+        top.present(picker, animated: true) { [weak self, weak picker] in
+            guard let self = self else { return }
+            if picker?.presentingViewController == nil {
+                self.finish(nil, "打开失败：系统拒绝呈现文件选择器。" + Self.fallbackHint)
+            }
+        }
+    }
+
+    private func finish(_ url: URL?, _ error: String?) {
+        presenting = false
+        let cb = onResult
+        onResult = nil
+        cb?(url, error)
     }
 
     private static func topViewController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let window = scenes.flatMap { $0.windows }.first { $0.isKeyWindow } ?? scenes.first?.windows.first
-        var top = window?.rootViewController
-        while let presented = top?.presentedViewController { top = presented }
-        return top
+        let orderedScenes = scenes.sorted {
+            $0.activationState == .foregroundActive && $1.activationState != .foregroundActive
+        }
+        for scene in orderedScenes {
+            let windows = scene.windows.sorted { $0.isKeyWindow && !$1.isKeyWindow }
+            for window in windows where !window.isHidden && window.rootViewController != nil {
+                var top = window.rootViewController
+                while let presented = top?.presentedViewController { top = presented }
+                if let top = top { return top }
+            }
+        }
+        return nil
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        let cb = onPick; onPick = nil
-        cb?(urls.first)
+        finish(urls.first, nil)
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        let cb = onPick; onPick = nil
-        cb?(nil)
+        finish(nil, "已取消选择文件。")
     }
 }
 

@@ -44,7 +44,7 @@ check('操作码白名单', sent <= {'0x1004', '0x1007', '0x1008', '0x1009', '0x
 print('sent opcodes:', sorted(sent))
 code = '\n'.join(ln.split('//')[0] for ln in (lut + media + usb).splitlines())
 check('无 DelCstPicCtrl/0x90CE', 'DelCstPicCtrl' not in code and '0x90CE' not in code)
-check('版本1.0.50/build 51双处', 'MARKETING_VERSION: 1.0.50' in yml and 'CURRENT_PROJECT_VERSION: 51' in yml and '<string>1.0.50</string>' in plist and '<string>51</string>' in plist)
+check('版本1.0.51/build 52双处', 'MARKETING_VERSION: 1.0.51' in yml and 'CURRENT_PROJECT_VERSION: 52' in yml and '<string>1.0.51</string>' in plist and '<string>52</string>' in plist)
 check('project.yml无info块', not any(ln.strip().startswith('info:') for ln in yml.splitlines() if not ln.strip().startswith('#')))
 print(f"\n{len(fails)} failures")
 raise SystemExit(1 if fails else 0)
