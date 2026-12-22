@@ -172,8 +172,7 @@ public struct LutCenterView: View {
             VStack(spacing: 12) {
                 Picker("LUT", selection: $segment) {
                     Text("照片 LUT").tag(0)
-                    Text("云创色彩").tag(1)
-                    Text("下载库").tag(2)
+                    Text("下载库").tag(1)
                 }
                 .pickerStyle(SegmentedPickerStyle())
                 .padding(.horizontal, 18).padding(.top, 10)
@@ -183,8 +182,6 @@ public struct LutCenterView: View {
 
                 if segment == 0 {
                     slotGrid(kind: "photo", slots: store.photoSlots)
-                } else if segment == 1 {
-                    slotGrid(kind: "cloud", slots: store.cloudSlots)
                 } else {
                     downloadLibrary
                 }
@@ -240,14 +237,14 @@ public struct LutCenterView: View {
         if isCameraConnected {
             if scanIsLive, let scan = store.lastCameraScan {
                 if scan.ptpVisible {
-                    return "读取完成：照片 \(scan.photoFiles.count)/16，云创 \(scan.cloudFiles.count)/16"
+                    return "读取完成：照片 LUT \(scan.photoFiles.count)/16"
                 }
                 return "已连接 \(transportLabel)，标准 PTP 枚举没露 Z30 文件夹（唯一句柄 \(scan.objectCount) 个，点探针详情）"
             }
             return "已连接 \(transportLabel)，点右边读取相机 LUT"
         }
         if let scan = store.lastCameraScan {
-            return "未连接相机，显示的是本机记录（上次读取 \(Self.timeText(scan.scannedAt))：照片 \(scan.photoFiles.count)/16，云创 \(scan.cloudFiles.count)/16）"
+            return "未连接相机，显示的是本机记录（上次读取 \(Self.timeText(scan.scannedAt))：照片 LUT \(scan.photoFiles.count)/16）"
         }
         return "未连接相机，显示的是本机记录"
     }
@@ -423,59 +420,12 @@ public struct LutCenterView: View {
         }
     }
 
+    /// 下载库只做照片 LUT：当前固件没有云创色彩，先不管云创。
     private var downloadLibrary: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
-                Text("云创配方").font(.system(size: 18, weight: .black))
-                Text("你的当前固件未启用云创色彩：点配方下载单个 .NP3 只先存本机暂存槽位，装不进相机；升级/启用云创后再装。文件来自公开仓库 shouryan01/Nikon-Recipes，不打包进软件。")
-                    .font(.system(size: 13)).foregroundColor(NikonTheme.textSecondary)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(1...16, id: \.self) { index in
-                            Button(String(format: "B%02d", index)) { targetCloudSlot = index }
-                                .font(.system(size: 13, weight: .bold, design: .monospaced))
-                                .foregroundColor(targetCloudSlot == index ? .white : NikonTheme.textSecondary)
-                                .padding(.horizontal, 12).padding(.vertical, 7)
-                                .background(targetCloudSlot == index ? NikonTheme.accentBlue : NikonTheme.bgSubtle)
-                                .cornerRadius(14)
-                        }
-                    }
-                }
-                TextField("搜索配方", text: $search)
-                    .textFieldStyle(RoundedBorderTextFieldStyle())
-                if recipesLoading {
-                    HStack { ProgressView(); Text("正在拉配方目录…") }
-                } else if let recipeError = recipeError {
-                    Text(recipeError).foregroundColor(.red).font(.system(size: 13))
-                    Button("重新加载") { loadRecipes() }
-                } else {
-                    ForEach(filteredRecipes.prefix(80)) { recipe in
-                        Button { download(recipe) } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(recipe.name).font(.system(size: 14, weight: .bold)).foregroundColor(NikonTheme.textPrimary)
-                                    Text("\(recipe.group) · \(formatBytes(Int64(recipe.size)))")
-                                        .font(.system(size: 11)).foregroundColor(NikonTheme.textTertiary).lineLimit(1)
-                                }
-                                Spacer()
-                                if downloadingPath == recipe.path { ProgressView() }
-                                else { Image(systemName: "arrow.down.circle").foregroundColor(NikonTheme.accentBlue) }
-                            }
-                            .padding(12).background(NikonTheme.surfaceCard).cornerRadius(12)
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(NikonTheme.borderDim, lineWidth: 1))
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                        .disabled(downloadingPath != nil)
-                    }
-                    if filteredRecipes.count > 80 {
-                        Text("只显示前 80 个，搜名字缩小范围。共 \(filteredRecipes.count) 个。")
-                            .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
-                    }
-                }
-
-                Divider()
                 Text("照片 LUT 预设（34 款）").font(.system(size: 18, weight: .black))
-                Text("WonderLantern 打包器内置目录。预览版不冒充可下载：有 .cube 文件时，去「照片 LUT」槽位导入。")
+                Text("WonderLantern 打包器内置目录。有 .cube 文件时，去「照片 LUT」点槽位导入；直连上传先跑顶部写入测试确认 Z30/LUT 路径。")
                     .font(.system(size: 13)).foregroundColor(NikonTheme.textSecondary)
                 ForEach(photoPresets, id: \.self) { name in
                     HStack {
@@ -491,7 +441,6 @@ public struct LutCenterView: View {
             }
             .padding(.horizontal, 18).padding(.top, 6)
         }
-        .onAppear { if recipes.isEmpty && !recipesLoading { loadRecipes() } }
     }
 
     private var filteredRecipes: [CloudRecipe] {
