@@ -559,75 +559,7 @@ private struct LutSlotDetailView: View {
             .alert(item: Binding(get: { message.map { LutMessage(text: $0) } }, set: { _ in message = nil })) { item in
                 Alert(title: Text("LUT"), message: Text(item.text), dismissButton: .default(Text("知道了")))
             }
-            .onAppear {
-                scanIsLive = false
-                autoProbeArmed = true
-                autoProbeIfConnected()
-            }
-            .onDisappear { autoProbeArmed = true }
-            .onReceive(connection.$isConnected) { connected in
-                if connected { autoProbeIfConnected() } else { autoProbeArmed = true; scanIsLive = false }
-            }
-            .onReceive(usb.$isUsbConnected) { connected in
-                if connected { autoProbeIfConnected() } else { autoProbeArmed = true; scanIsLive = false }
-            }
         }
-    }
-
-    private var isCameraConnected: Bool { usb.isUsbConnected || connection.isConnected }
-    private var transportLabel: String { usb.isUsbConnected ? "USB" : "Wi-Fi" }
-
-    private var statusTitle: String {
-        if probeRunning { return "正在读取相机 LUT…" }
-        if let probeError = probeError { return "读取失败：\(probeError)" }
-        if isCameraConnected {
-            if scanIsLive, let scan = store.lastCameraScan {
-                if scan.ptpVisible {
-                    return "读取完成：照片 \(scan.photoFiles.count)/16，云创 \(scan.cloudFiles.count)/16"
-                }
-                return "已连接 \(transportLabel)，但 PTP 没露 Z30/LUT 文件（只看到 \(scan.objectCount) 个照片对象）"
-            }
-            return "已连接 \(transportLabel)，点右边读取相机 LUT"
-        }
-        if let scan = store.lastCameraScan {
-            return "未连接相机，显示的是本机记录（上次读取 \(Self.timeText(scan.scannedAt))：照片 \(scan.photoFiles.count)/16，云创 \(scan.cloudFiles.count)/16）"
-        }
-        return "未连接相机，显示的是本机记录"
-    }
-
-    private static func timeText(_ date: Date) -> String {
-        let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"; return f.string(from: date)
-    }
-
-    /// 首屏状态卡：连接状态 + 读取按钮，不用滚到 16 个槽位下面才找得到。
-    private var cameraStatusCard: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Image(systemName: isCameraConnected ? "camera.fill" : "camera")
-                .foregroundColor(isCameraConnected ? NikonTheme.readyGreen : NikonTheme.textTertiary)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(statusTitle)
-                    .font(.system(size: 13, weight: .bold)).foregroundColor(NikonTheme.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("只读枚举，不上传、不删除")
-                    .font(.system(size: 11)).foregroundColor(NikonTheme.textTertiary)
-            }
-            Spacer(minLength: 6)
-            Button(probeRunning ? "读取中…" : "读取相机 LUT") { runProbe() }
-                .font(.system(size: 14, weight: .bold)).foregroundColor(.white)
-                .padding(.horizontal, 14).frame(height: 40)
-                .background(probeRunning ? NikonTheme.textTertiary : NikonTheme.accentBlue)
-                .cornerRadius(11)
-                .disabled(probeRunning)
-        }
-        .padding(12)
-        .background(NikonTheme.surfaceCard).cornerRadius(14)
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(NikonTheme.borderDim, lineWidth: 1))
-    }
-
-    private func autoProbeIfConnected() {
-        guard autoProbeArmed, isCameraConnected, !probeRunning else { return }
-        autoProbeArmed = false
-        runProbe()
     }
 }
 
