@@ -311,7 +311,7 @@ public struct CameraGalleryView: View {
                 MediaSyncService.shared.saveImageDataToPhotos(jpeg, filename: "Z30_合成.jpg") { ok in
                     DispatchQueue.main.async {
                         self.synthesizing = false
-                        self.activeAlert = .message(ok ? "\(mode.rawValue)完成，已保存到相册。" : "合成完成但保存失败，请检查相册权限。"
+                        self.activeAlert = .message(ok ? "\(mode.rawValue)完成，已保存到相册。" : "合成完成但保存失败，请检查相册权限。")
                     }
                 }
             }
