@@ -13,7 +13,7 @@ import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
 
-private struct GradePhoto: Identifiable {
+struct GradePhoto: Identifiable {
     let id = UUID()
     var source: ColorGradeEngine.Source
     var thumb: UIImage?
@@ -46,10 +46,25 @@ private enum GradeTool: String, CaseIterable {
     }
 }
 
+/// 调色会话常驻：切标签页面会重建，照片和配方放这里不丢。
+final class GradeSession: ObservableObject {
+    static let shared = GradeSession()
+    @Published var photos: [GradePhoto] = []
+    @Published var selectedID: UUID?
+    private init() {}
+}
+
 public struct ColorGradeView: View {
     @ObservedObject private var inbox = GradeInbox.shared
-    @State private var photos: [GradePhoto] = []
-    @State private var selectedID: UUID?
+    @ObservedObject private var session = GradeSession.shared
+    private var photos: [GradePhoto] {
+        get { session.photos }
+        nonmutating set { session.photos = newValue }
+    }
+    private var selectedID: UUID? {
+        get { session.selectedID }
+        nonmutating set { session.selectedID = newValue }
+    }
     @State private var tool: GradeTool = .basic
     @State private var preview: UIImage?
     @State private var originalPreview: UIImage?
