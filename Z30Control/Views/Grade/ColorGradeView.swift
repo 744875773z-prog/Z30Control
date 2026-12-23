@@ -26,6 +26,8 @@ private enum GradeTool: String, CaseIterable {
     case hsl = "HSL"
     case curves = "曲线"
     case wheels = "色轮"
+    case local = "局部"
+    case crop = "裁剪"
     case detail = "细节"
     case effects = "效果"
     case lut = "LUT"
@@ -38,6 +40,8 @@ private enum GradeTool: String, CaseIterable {
         case .hsl: return "circle.grid.3x3"
         case .curves: return "chart.xyaxis.line"
         case .wheels: return "record.circle"
+        case .local: return "circle.lefthalf.fill"
+        case .crop: return "crop"
         case .detail: return "wand.and.stars"
         case .effects: return "sparkles"
         case .lut: return "film"
@@ -81,6 +85,14 @@ public struct ColorGradeView: View {
     @State private var presets: [GradePreset] = []
     @State private var newPresetName = ""
     @State private var builtinPresets: [BuiltinLutPreset] = []
+    // v1.0.55：大图预览/缩放/局部/裁剪
+    @State private var chromeVisible = true
+    @State private var panelCollapsed = false
+    @State private var selectedMaskID: String?
+    @State private var showMaskOverlay = true
+    @State private var brushRadius: Double = 0.06
+    @State private var brushErase = false
+    @State private var hiResPreview = false
 
     public init() {}
 
@@ -90,15 +102,30 @@ public struct ColorGradeView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            headerBar
+        Group {
             if photos.isEmpty {
-                emptyState
+                VStack(spacing: 0) {
+                    headerBar
+                    emptyState
+                }
             } else {
-                photoArea
-                photoStrip
-                toolPanel
-                toolBar
+                // 苹果图库式：照片铺满，面板浮在上下，单击照片收放
+                ZStack(alignment: .top) {
+                    photoArea
+                    if chromeVisible {
+                        VStack(spacing: 0) {
+                            headerBar
+                                .background(NikonTheme.bgPure.opacity(0.88))
+                            Spacer()
+                            VStack(spacing: 0) {
+                                if photos.count > 1 { photoStrip }
+                                if !panelCollapsed { toolPanel }
+                                toolBar
+                            }
+                            .background(NikonTheme.surfaceCard.opacity(0.96))
+                        }
+                    }
+                }
             }
         }
         .background(NikonTheme.bgPure.ignoresSafeArea())
@@ -206,65 +233,101 @@ public struct ColorGradeView: View {
 
     // MARK: 照片区 + 直方图
 
+    private var overlayMode: GradeOverlayMode {
+        if tool == .local, let mask = selectedMask {
+            return .mask(mask, showOverlay: showMaskOverlay,
+                         brushRadius: brushRadius, brushErase: brushErase)
+        }
+        if tool == .crop {
+            return .crop(currentRecipe.crop)
+        }
+        return .none
+    }
+
     private var photoArea: some View {
         ZStack(alignment: .topTrailing) {
-            Group {
-                if let image = showOriginal ? originalPreview : preview {
-                    Image(uiImage: image)
-                        .resizable().scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    RoundedRectangle(cornerRadius: 12).fill(NikonTheme.bgSubtle)
-                        .overlay(ProgressView())
+            GradePhotoCanvas(
+                image: showOriginal ? originalPreview : preview,
+                photoID: selectedID,
+                overlayMode: overlayMode,
+                onTapChrome: {
+                    withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() }
+                },
+                onLongPressOriginal: { showOriginal = $0 },
+                onZoomRatio: { ratio in
+                    if ratio > 1.6, !hiResPreview {
+                        hiResPreview = true
+                        scheduleRender()
+                    } else if ratio <= 1.05, hiResPreview {
+                        hiResPreview = false
+                        scheduleRender()
+                    }
+                },
+                onEditBegin: { if dragStartRecipe == nil { dragStartRecipe = currentRecipe } },
+                onMaskChange: { mask, commit in
+                    mutateRecipe(render: mask.hasAdjustment) { recipe in
+                        if let i = recipe.masks.firstIndex(where: { $0.id == mask.id }) {
+                            recipe.masks[i] = mask
+                        }
+                    }
+                    if commit { pushUndoSnapshot() }
+                },
+                onCropChange: { crop, commit in
+                    // 裁剪工具里预览不套 rect，只重绘框；离开工具才重渲染
+                    mutateRecipe(render: false) { $0.crop = crop }
+                    if commit {
+                        originalPreview = nil
+                        pushUndoSnapshot()
+                    }
                 }
-            }
-            .background(Color.black)
-            .cornerRadius(12)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in if !showOriginal { showOriginal = true } }
-                    .onEnded { _ in showOriginal = false }
             )
-            VStack(alignment: .trailing, spacing: 4) {
-                HistogramView(histogram: histogram)
-                    .frame(width: 118, height: 52)
-                    .background(Color.black.opacity(0.55))
-                    .cornerRadius(8)
-                HStack(spacing: 6) {
-                    if histogram.clipShadowPct > 0.05 {
-                        clipBadge(text: "暗部溢出 \(String(format: "%.1f", histogram.clipShadowPct))%",
-                                  color: .blue)
-                    }
-                    if histogram.clipHighlightPct > 0.05 {
-                        clipBadge(text: "高光溢出 \(String(format: "%.1f", histogram.clipHighlightPct))%",
-                                  color: .red)
+            .background(Color.black)
+            if preview == nil {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if chromeVisible {
+                VStack(alignment: .trailing, spacing: 4) {
+                    HistogramView(histogram: histogram)
+                        .frame(width: 96, height: 40)
+                        .background(Color.black.opacity(0.55))
+                        .cornerRadius(8)
+                    HStack(spacing: 6) {
+                        if histogram.clipShadowPct > 0.05 {
+                            clipBadge(text: "暗部溢出 \(String(format: "%.1f", histogram.clipShadowPct))%",
+                                      color: .blue)
+                        }
+                        if histogram.clipHighlightPct > 0.05 {
+                            clipBadge(text: "高光溢出 \(String(format: "%.1f", histogram.clipHighlightPct))%",
+                                      color: .red)
+                        }
                     }
                 }
-            }
-            .padding(8)
-            VStack {
-                Spacer()
-                HStack {
-                    Text(showOriginal ? "原图" : "按住看原图")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(Color.black.opacity(0.5)).cornerRadius(6)
+                .padding(.top, 64)
+                .padding(.trailing, 10)
+                VStack {
                     Spacer()
-                    if let busyText = busyText {
-                        Text(busyText)
+                    HStack {
+                        Text(showOriginal ? "原图" : "双指缩放 · 双击放大 · 长按原图 · 单击收面板")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundColor(.white)
                             .padding(.horizontal, 8).padding(.vertical, 4)
                             .background(Color.black.opacity(0.5)).cornerRadius(6)
+                        Spacer()
+                        if let busyText = busyText {
+                            Text(busyText)
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(Color.black.opacity(0.5)).cornerRadius(6)
+                        }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, panelCollapsed ? 76 : 330)
                 }
-                .padding(8)
             }
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 330)
-        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black)
     }
 
     private func clipBadge(text: String, color: Color) -> some View {
@@ -327,6 +390,8 @@ public struct ColorGradeView: View {
                 case .hsl: hslPanel
                 case .curves: curvesPanel
                 case .wheels: wheelsPanel
+                case .local: localPanel
+                case .crop: cropPanel
                 case .detail: detailPanel
                 case .effects: effectsPanel
                 case .lut: lutPanel
@@ -336,33 +401,50 @@ public struct ColorGradeView: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
         }
-        .frame(maxHeight: .infinity)
+        .frame(height: 248)
     }
 
     private var toolBar: some View {
         HStack(spacing: 0) {
-            ForEach(GradeTool.allCases, id: \.self) { item in
-                Button(action: {
-                    NikonTheme.triggerHaptic(style: .light)
-                    tool = item
-                }) {
-                    VStack(spacing: 3) {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 19, weight: tool == item ? .bold : .medium))
-                        Text(item.rawValue)
-                            .font(.system(size: 10, weight: tool == item ? .bold : .medium))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(GradeTool.allCases, id: \.self) { item in
+                        Button(action: {
+                            NikonTheme.triggerHaptic(style: .light)
+                            let old = tool
+                            tool = item
+                            panelCollapsed = false
+                            if old == .crop || item == .crop {
+                                originalPreview = nil
+                                scheduleRender()
+                            }
+                        }) {
+                            VStack(spacing: 3) {
+                                Image(systemName: item.icon)
+                                    .font(.system(size: 19, weight: tool == item ? .bold : .medium))
+                                Text(item.rawValue)
+                                    .font(.system(size: 10, weight: tool == item ? .bold : .medium))
+                            }
+                            .foregroundColor(tool == item ? NikonTheme.accentBlue : NikonTheme.textTertiary)
+                            .frame(width: 56)
+                            .padding(.vertical, 7)
+                            .background(tool == item ? NikonTheme.accentBlueLight : Color.clear)
+                            .cornerRadius(10)
+                        }
                     }
-                    .foregroundColor(tool == item ? NikonTheme.accentBlue : NikonTheme.textTertiary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
-                    .background(tool == item ? NikonTheme.accentBlueLight : Color.clear)
-                    .cornerRadius(10)
                 }
+                .padding(.horizontal, 8)
+            }
+            Button(action: {
+                withAnimation(.easeInOut(duration: 0.2)) { panelCollapsed.toggle() }
+            }) {
+                Image(systemName: panelCollapsed ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(NikonTheme.accentBlue)
+                    .frame(width: 38, height: 44)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(NikonTheme.surfaceCard)
+        .padding(.vertical, 4)
         .overlay(Rectangle().frame(height: 1).foregroundColor(NikonTheme.borderDim), alignment: .top)
     }
 
@@ -500,6 +582,242 @@ public struct ColorGradeView: View {
             .foregroundColor(NikonTheme.accentBlue)
             Text("在色轮上拖：方向选颜色，离中心越远染色越重。")
                 .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
+        }
+    }
+
+    // MARK: 局部调整
+
+    private var selectedMask: LocalMask? {
+        currentRecipe.masks.first { $0.id == selectedMaskID } ?? currentRecipe.masks.first
+    }
+
+    private func addMask(kind: String) {
+        pushUndo()
+        var mask = LocalMask()
+        mask.kind = kind
+        let names = ["linear": "线性渐变", "radial": "径向", "brush": "画笔"]
+        let count = currentRecipe.masks.filter { $0.kind == kind }.count + 1
+        mask.name = "\(names[kind] ?? "蒙版")\(count)"
+        mutateRecipe(render: false) { $0.masks.append(mask) }
+        selectedMaskID = mask.id
+    }
+
+    private func maskBinding(_ keyPath: WritableKeyPath<LocalMask, Double>) -> Binding<Double> {
+        Binding(
+            get: { selectedMask?[keyPath: keyPath] ?? 0 },
+            set: { v in
+                guard let id = selectedMask?.id else { return }
+                mutateRecipe { recipe in
+                    if let i = recipe.masks.firstIndex(where: { $0.id == id }) {
+                        recipe.masks[i][keyPath: keyPath] = v
+                    }
+                }
+            }
+        )
+    }
+
+    private var localPanel: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 8) {
+                ForEach(Array([("linear", "线性渐变"), ("radial", "径向"), ("brush", "画笔")].enumerated()),
+                        id: \.offset) { pair in
+                    Button(action: { addMask(kind: pair.element.0) }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "plus")
+                            Text(pair.element.1)
+                        }
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(NikonTheme.accentBlue)
+                        .frame(maxWidth: .infinity).padding(.vertical, 8)
+                        .background(NikonTheme.accentBlueLight).cornerRadius(9)
+                    }
+                }
+            }
+            if currentRecipe.masks.isEmpty {
+                Text("还没有蒙版。加一个线性渐变压暗天空、径向提亮主体，或用画笔涂抹局部，再拉下面的滑杆只调这一块。")
+                    .font(.system(size: 13)).foregroundColor(NikonTheme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(currentRecipe.masks) { mask in
+                            Button(action: { selectedMaskID = mask.id }) {
+                                Text(mask.name + (mask.inverted ? " · 反选" : ""))
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(selectedMask?.id == mask.id ? .white : NikonTheme.textSecondary)
+                                    .padding(.horizontal, 12).padding(.vertical, 8)
+                                    .background(selectedMask?.id == mask.id ? NikonTheme.accentBlue : NikonTheme.bgSubtle)
+                                    .cornerRadius(9)
+                            }
+                        }
+                    }
+                }
+                if let mask = selectedMask {
+                    HStack(spacing: 10) {
+                        Toggle("显示蒙版", isOn: $showMaskOverlay)
+                            .font(.system(size: 13, weight: .bold))
+                        Toggle("反选", isOn: Binding(
+                            get: { mask.inverted },
+                            set: { v in
+                                pushUndo()
+                                mutateRecipe { recipe in
+                                    if let i = recipe.masks.firstIndex(where: { $0.id == mask.id }) {
+                                        recipe.masks[i].inverted = v
+                                    }
+                                }
+                            }))
+                            .font(.system(size: 13, weight: .bold))
+                        Spacer()
+                        Button(action: {
+                            pushUndo()
+                            mutateRecipe { $0.masks.removeAll { $0.id == mask.id } }
+                            selectedMaskID = currentRecipe.masks.first?.id
+                        }) {
+                            Image(systemName: "trash").foregroundColor(.red)
+                        }
+                    }
+                    Text(mask.kind == "brush"
+                         ? "在照片上涂抹要调整的区域（双指可缩放）。"
+                         : mask.kind == "linear"
+                            ? "拖照片上的两个圆点定渐变范围，拖中间整体移动。"
+                            : "拖中心移动，拖右/下圆点改椭圆大小。")
+                        .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if mask.kind == "brush" {
+                        sliderRow("画笔大小", value: $brushRadius, range: 0.01...0.2,
+                                  format: "%.2f", resetValue: 0.06)
+                        HStack(spacing: 8) {
+                            ForEach(Array([("涂抹", false), ("擦除", true)].enumerated()), id: \.offset) { pair in
+                                Button(action: { brushErase = pair.element.1 }) {
+                                    Text(pair.element.0)
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundColor(brushErase == pair.element.1 ? .white : NikonTheme.textSecondary)
+                                        .frame(maxWidth: .infinity).padding(.vertical, 8)
+                                        .background(brushErase == pair.element.1 ? NikonTheme.accentBlue : NikonTheme.bgSubtle)
+                                        .cornerRadius(9)
+                                }
+                            }
+                            Button("清空涂抹") {
+                                pushUndo()
+                                mutateRecipe { recipe in
+                                    if let i = recipe.masks.firstIndex(where: { $0.id == mask.id }) {
+                                        recipe.masks[i].strokes = []
+                                    }
+                                }
+                            }
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(NikonTheme.accentBlue)
+                        }
+                    }
+                    sliderRow("羽化", value: maskBinding(\.feather), range: 0...100, format: "%.0f", resetValue: 50)
+                    Divider()
+                    sliderRow("曝光", value: maskBinding(\.exposure))
+                    sliderRow("对比度", value: maskBinding(\.contrast))
+                    sliderRow("高光", value: maskBinding(\.highlights))
+                    sliderRow("阴影", value: maskBinding(\.shadows))
+                    sliderRow("饱和度", value: maskBinding(\.saturation))
+                    sliderRow("色温", value: maskBinding(\.temperature))
+                    sliderRow("清晰度", value: maskBinding(\.clarity))
+                    sliderRow("锐化", value: maskBinding(\.sharpen), range: 0...100, format: "%.0f")
+                }
+            }
+        }
+    }
+
+    // MARK: 裁剪
+
+    private func applyCropRatio(_ ratio: Double?) {
+        pushUndo()
+        let aspect: Double
+        if let preview = preview, preview.size.height > 0 {
+            aspect = Double(preview.size.width / preview.size.height)
+        } else {
+            aspect = 1.5
+        }
+        mutateRecipe(render: false) { recipe in
+            guard let ratio = ratio else {
+                recipe.crop.x = 0; recipe.crop.y = 0; recipe.crop.w = 1; recipe.crop.h = 1
+                return
+            }
+            // 归一化 w/h = 像素比 / 图宽高比
+            let k = ratio / aspect
+            if k >= 1 {
+                recipe.crop.w = 1; recipe.crop.h = 1 / k
+            } else {
+                recipe.crop.h = 1; recipe.crop.w = k
+            }
+            recipe.crop.x = (1 - recipe.crop.w) / 2
+            recipe.crop.y = (1 - recipe.crop.h) / 2
+        }
+    }
+
+    private var cropPanel: some View {
+        VStack(spacing: 14) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array([("自由", 0.0), ("1:1", 1.0), ("4:5", 0.8), ("3:2", 1.5),
+                                   ("4:3", 4.0 / 3.0), ("16:9", 16.0 / 9.0), ("9:16", 9.0 / 16.0)].enumerated()),
+                            id: \.offset) { pair in
+                        Button(action: { applyCropRatio(pair.element.1 == 0 ? nil : pair.element.1) }) {
+                            Text(pair.element.0)
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(NikonTheme.textPrimary)
+                                .padding(.horizontal, 14).padding(.vertical, 8)
+                                .background(NikonTheme.bgSubtle).cornerRadius(9)
+                        }
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                Button(action: {
+                    pushUndo()
+                    originalPreview = nil
+                    mutateRecipe { $0.crop.rotation90 = ($0.crop.rotation90 + 1) % 4 }
+                }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "rotate.right")
+                        Text("旋转 90°")
+                    }
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(NikonTheme.accentBlue)
+                    .frame(maxWidth: .infinity).padding(.vertical, 9)
+                    .background(NikonTheme.accentBlueLight).cornerRadius(9)
+                }
+                Button(action: {
+                    pushUndo()
+                    originalPreview = nil
+                    mutateRecipe { $0.crop.flipH.toggle() }
+                }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.left.and.right")
+                        Text("水平翻转")
+                    }
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(NikonTheme.accentBlue)
+                    .frame(maxWidth: .infinity).padding(.vertical, 9)
+                    .background(NikonTheme.accentBlueLight).cornerRadius(9)
+                }
+                Button(action: {
+                    pushUndo()
+                    originalPreview = nil
+                    mutateRecipe { $0.crop = CropSettings() }
+                }) {
+                    Text("重置裁剪")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(NikonTheme.accentBlue)
+                        .frame(maxWidth: .infinity).padding(.vertical, 9)
+                        .background(NikonTheme.accentBlueLight).cornerRadius(9)
+                }
+            }
+            sliderRow("拉直", value: Binding(
+                get: { currentRecipe.crop.straighten },
+                set: { v in
+                    originalPreview = nil
+                    mutateRecipe { $0.crop.straighten = v }
+                }), range: -45...45, format: "%+.1f°")
+            Text("拖裁剪框四角改大小，拖框内移动；比例按钮居中套框后再微调。裁剪非破坏性，导出才真正切。")
+                .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -825,6 +1143,9 @@ public struct ColorGradeView: View {
         selectedID = id
         undoStack.removeAll(); redoStack.removeAll()
         preview = nil; originalPreview = nil
+        selectedMaskID = nil
+        hiResPreview = false
+        chromeVisible = true
         scheduleRender()
     }
 
@@ -835,13 +1156,20 @@ public struct ColorGradeView: View {
         renderToken += 1
         let token = renderToken
         let source = photos[idx].source
-        let recipe = photos[idx].recipe
-        let maxDim = previewMaxDimension
+        var recipe = photos[idx].recipe
+        // 裁剪工具里显示未裁全图（保留旋转/翻转/拉直），框画在上面
+        if tool == .crop {
+            recipe.crop.x = 0; recipe.crop.y = 0; recipe.crop.w = 1; recipe.crop.h = 1
+        }
+        var originalRecipe = GradeRecipe()
+        originalRecipe.crop = recipe.crop
+        // 放大看细节时渲染更高清（真实像素，不是拉伸模糊）
+        let maxDim = hiResPreview ? previewMaxDimension * 2 : previewMaxDimension
         let needOriginal = originalPreview == nil
         DispatchQueue.global(qos: .userInitiated).async {
             let rendered = ColorGradeEngine.shared.render(source: source, recipe: recipe, maxDimension: maxDim)
             let original = needOriginal
-                ? ColorGradeEngine.shared.render(source: source, recipe: GradeRecipe(), maxDimension: maxDim)
+                ? ColorGradeEngine.shared.render(source: source, recipe: originalRecipe, maxDimension: maxDim)
                 : nil
             let hist = rendered.map { ColorGradeEngine.shared.histogram(of: $0) }
             DispatchQueue.main.async {

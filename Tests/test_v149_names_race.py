@@ -8,7 +8,7 @@ fails=[]
 def check(name,cond):
     print(('PASS ' if cond else 'FAIL ')+name)
     if not cond: fails.append(name)
-check('版本1.0.53/build54双处','MARKETING_VERSION: 1.0.54' in yml and 'CURRENT_PROJECT_VERSION: 55' in yml and '<string>1.0.54</string>' in plist and '<string>55</string>' in plist)
+check('版本1.0.55/build56双处','MARKETING_VERSION: 1.0.55' in yml and 'CURRENT_PROJECT_VERSION: 56' in yml and '<string>1.0.55</string>' in plist and '<string>56</string>' in plist)
 check('排队pendingNamesRead','pendingNamesRead = true' in view and 'if pendingNamesRead { runReadNames() }' in view)
 check('探针不与读名字并发','!nameReader.isReading else { return }' in view)
 check('汇总成功x/16','成功 \\(ok)/16' in reader and 'uploadPrefix + WonderLanternLutNameReader.summary(results)' in view)

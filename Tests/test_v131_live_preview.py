@@ -23,7 +23,7 @@ cube 按预设缓存，不每帧重算；预览叠加在降噪+锐化之后；
 4. 预览路径不调用任何写槽代码、不碰保存的照片。
 5. 预览在增强之后、只消费最新帧、不经过 JPEG 重压。
 6. 机身滤镜 tab、图库删除修复、NP3 已移除的状态没动。
-7. 版本 1.0.54 / build 55 两处一致；iOS 14 护栏。
+7. 版本 1.0.55 / build 56 两处一致；iOS 14 护栏。
 """
 
 import base64
@@ -243,9 +243,9 @@ check("旧 NP3 图库滤镜仍无（LUT 中心除外）", "NP3FilterView" not in
 # ---------------------------------------------------------------- 7. 版本 + iOS 14 护栏
 YML = read("project.yml")
 PLIST = read("Z30Control/Info.plist")
-check("版本 1.0.54 / build 55 两处一致",
-      "MARKETING_VERSION: 1.0.54" in YML and "CURRENT_PROJECT_VERSION: 55" in YML and
-      "<string>1.0.54</string>" in PLIST and "<string>55</string>" in PLIST)
+check("版本 1.0.55 / build 56 两处一致",
+      "MARKETING_VERSION: 1.0.55" in YML and "CURRENT_PROJECT_VERSION: 56" in YML and
+      "<string>1.0.55</string>" in PLIST and "<string>56</string>" in PLIST)
 check("部署目标还是 14.0", 'deploymentTarget: "14.0"' in YML)
 for rel, src in [
     ("LivePreviewRenderer.swift", RENDERER),

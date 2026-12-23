@@ -34,6 +34,70 @@ public struct CurvePoint: Codable, Equatable {
     public init(x: Double, y: Double) { self.x = x; self.y = y }
 }
 
+/// 裁剪（非破坏性）：rect 为归一化坐标（左上原点），在旋转/翻转/拉直后的画面上取。
+public struct CropSettings: Codable, Equatable {
+    public var x: Double = 0
+    public var y: Double = 0
+    public var w: Double = 1
+    public var h: Double = 1
+    public var rotation90: Int = 0   // 0...3，顺时针 90° 步进
+    public var flipH: Bool = false
+    public var straighten: Double = 0 // 度 -45...45
+    public init() {}
+    public var isIdentity: Bool {
+        x == 0 && y == 0 && w == 1 && h == 1 && rotation90 == 0 && !flipH && straighten == 0
+    }
+}
+
+public struct BrushPoint: Codable, Equatable {
+    public var x: Double
+    public var y: Double
+    public init(x: Double, y: Double) { self.x = x; self.y = y }
+}
+
+public struct BrushStroke: Codable, Equatable {
+    public var points: [BrushPoint] = []
+    public var radius: Double = 0.06  // 归一化（相对图宽）
+    public var erase: Bool = false
+    public init() {}
+}
+
+/// 局部调整蒙版：linear 线性渐变 / radial 径向椭圆 / brush 画笔。
+/// 坐标全部归一化（左上原点），预览/导出按各自尺寸渲染蒙版，同一管线。
+public struct LocalMask: Codable, Identifiable, Equatable {
+    public var id: String = UUID().uuidString
+    public var kind: String = "linear"
+    public var name: String = "蒙版"
+    public var inverted: Bool = false
+    public var feather: Double = 50   // 0...100
+    // 线性：起点（全效）-> 终点（无效）
+    public var x0: Double = 0.5
+    public var y0: Double = 0.15
+    public var x1: Double = 0.5
+    public var y1: Double = 0.55
+    // 径向：中心 + 半径（归一化，相对宽/高）
+    public var cx: Double = 0.5
+    public var cy: Double = 0.5
+    public var rx: Double = 0.32
+    public var ry: Double = 0.32
+    // 画笔
+    public var strokes: [BrushStroke] = []
+    // 局部调整滑杆 -100...100
+    public var exposure: Double = 0
+    public var contrast: Double = 0
+    public var highlights: Double = 0
+    public var shadows: Double = 0
+    public var saturation: Double = 0
+    public var temperature: Double = 0  // + 暖 / - 冷
+    public var clarity: Double = 0
+    public var sharpen: Double = 0
+    public init() {}
+    public var hasAdjustment: Bool {
+        exposure != 0 || contrast != 0 || highlights != 0 || shadows != 0 ||
+        saturation != 0 || temperature != 0 || clarity != 0 || sharpen != 0
+    }
+}
+
 public struct GradeRecipe: Codable, Equatable {
     // 基础
     public var exposure: Double = 0        // EV -5...5
@@ -88,8 +152,73 @@ public struct GradeRecipe: Codable, Equatable {
     public var lutPresetID: String? = nil
     public var lutCustomFile: String? = nil // Documents/GradeLUTs 下文件名
     public var lutStrength: Double = 100
+    // v1.0.55：裁剪 + 局部蒙版（旧预设 JSON 缺字段时走默认值，见 init(from:)）
+    public var crop = CropSettings()
+    public var masks: [LocalMask] = []
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case exposure, contrast, highlights, shadows, whites, blacks
+        case temperatureK, tint, vibrance, saturation, hsl
+        case curveRGB, curveR, curveG, curveB
+        case levelsBlack, levelsWhite, levelsGamma, levelsOutBlack, levelsOutWhite
+        case splitShadowHue, splitShadowSat, splitMidHue, splitMidSat
+        case splitHighHue, splitHighSat, splitBalance
+        case bwEnabled, bwWeights, bwTintHue, bwTintSat
+        case gradientIndex, gradientStrength
+        case clarity, dehaze, sharpen, noise, vignette, grain
+        case lutPresetID, lutCustomFile, lutStrength, crop, masks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = GradeRecipe()
+        exposure = try c.decodeIfPresent(Double.self, forKey: .exposure) ?? d.exposure
+        contrast = try c.decodeIfPresent(Double.self, forKey: .contrast) ?? d.contrast
+        highlights = try c.decodeIfPresent(Double.self, forKey: .highlights) ?? d.highlights
+        shadows = try c.decodeIfPresent(Double.self, forKey: .shadows) ?? d.shadows
+        whites = try c.decodeIfPresent(Double.self, forKey: .whites) ?? d.whites
+        blacks = try c.decodeIfPresent(Double.self, forKey: .blacks) ?? d.blacks
+        temperatureK = try c.decodeIfPresent(Double.self, forKey: .temperatureK) ?? d.temperatureK
+        tint = try c.decodeIfPresent(Double.self, forKey: .tint) ?? d.tint
+        vibrance = try c.decodeIfPresent(Double.self, forKey: .vibrance) ?? d.vibrance
+        saturation = try c.decodeIfPresent(Double.self, forKey: .saturation) ?? d.saturation
+        hsl = try c.decodeIfPresent([[Double]].self, forKey: .hsl) ?? d.hsl
+        curveRGB = try c.decodeIfPresent([CurvePoint].self, forKey: .curveRGB) ?? d.curveRGB
+        curveR = try c.decodeIfPresent([CurvePoint].self, forKey: .curveR) ?? d.curveR
+        curveG = try c.decodeIfPresent([CurvePoint].self, forKey: .curveG) ?? d.curveG
+        curveB = try c.decodeIfPresent([CurvePoint].self, forKey: .curveB) ?? d.curveB
+        levelsBlack = try c.decodeIfPresent(Double.self, forKey: .levelsBlack) ?? d.levelsBlack
+        levelsWhite = try c.decodeIfPresent(Double.self, forKey: .levelsWhite) ?? d.levelsWhite
+        levelsGamma = try c.decodeIfPresent(Double.self, forKey: .levelsGamma) ?? d.levelsGamma
+        levelsOutBlack = try c.decodeIfPresent(Double.self, forKey: .levelsOutBlack) ?? d.levelsOutBlack
+        levelsOutWhite = try c.decodeIfPresent(Double.self, forKey: .levelsOutWhite) ?? d.levelsOutWhite
+        splitShadowHue = try c.decodeIfPresent(Double.self, forKey: .splitShadowHue) ?? d.splitShadowHue
+        splitShadowSat = try c.decodeIfPresent(Double.self, forKey: .splitShadowSat) ?? d.splitShadowSat
+        splitMidHue = try c.decodeIfPresent(Double.self, forKey: .splitMidHue) ?? d.splitMidHue
+        splitMidSat = try c.decodeIfPresent(Double.self, forKey: .splitMidSat) ?? d.splitMidSat
+        splitHighHue = try c.decodeIfPresent(Double.self, forKey: .splitHighHue) ?? d.splitHighHue
+        splitHighSat = try c.decodeIfPresent(Double.self, forKey: .splitHighSat) ?? d.splitHighSat
+        splitBalance = try c.decodeIfPresent(Double.self, forKey: .splitBalance) ?? d.splitBalance
+        bwEnabled = try c.decodeIfPresent(Bool.self, forKey: .bwEnabled) ?? d.bwEnabled
+        bwWeights = try c.decodeIfPresent([Double].self, forKey: .bwWeights) ?? d.bwWeights
+        bwTintHue = try c.decodeIfPresent(Double.self, forKey: .bwTintHue) ?? d.bwTintHue
+        bwTintSat = try c.decodeIfPresent(Double.self, forKey: .bwTintSat) ?? d.bwTintSat
+        gradientIndex = try c.decodeIfPresent(Int.self, forKey: .gradientIndex) ?? d.gradientIndex
+        gradientStrength = try c.decodeIfPresent(Double.self, forKey: .gradientStrength) ?? d.gradientStrength
+        clarity = try c.decodeIfPresent(Double.self, forKey: .clarity) ?? d.clarity
+        dehaze = try c.decodeIfPresent(Double.self, forKey: .dehaze) ?? d.dehaze
+        sharpen = try c.decodeIfPresent(Double.self, forKey: .sharpen) ?? d.sharpen
+        noise = try c.decodeIfPresent(Double.self, forKey: .noise) ?? d.noise
+        vignette = try c.decodeIfPresent(Double.self, forKey: .vignette) ?? d.vignette
+        grain = try c.decodeIfPresent(Double.self, forKey: .grain) ?? d.grain
+        lutPresetID = try c.decodeIfPresent(String.self, forKey: .lutPresetID)
+        lutCustomFile = try c.decodeIfPresent(String.self, forKey: .lutCustomFile)
+        lutStrength = try c.decodeIfPresent(Double.self, forKey: .lutStrength) ?? d.lutStrength
+        crop = try c.decodeIfPresent(CropSettings.self, forKey: .crop) ?? d.crop
+        masks = try c.decodeIfPresent([LocalMask].self, forKey: .masks) ?? []
+    }
 
     public var hasLUT: Bool { lutPresetID != nil || lutCustomFile != nil }
 }
@@ -197,7 +326,10 @@ public final class ColorGradeEngine {
         guard let (base, rawAdjusted) = baseImage(source: source, recipe: recipe, maxDimension: maxDimension) else {
             return nil
         }
-        var ci = base
+        // 0) 裁剪/旋转/翻转/拉直（非破坏性，调色之前）
+        let cropped = applyCrop(base, crop: recipe.crop)
+        var ci = cropped
+        let extent = cropped.extent
         // 1) 逐点 cube
         let cube = bakedCube(recipe: recipe, skipExposureWB: rawAdjusted)
         ci = ci.applyingFilter("CIColorCubeWithColorSpace", parameters: [
@@ -218,13 +350,17 @@ public final class ColorGradeEngine {
                 ci = ci.applyingFilter("CIDissolveTransition", parameters: [
                     kCIInputTargetImageKey: lutApplied,
                     kCIInputTimeKey: recipe.lutStrength / 100.0
-                ]).cropped(to: base.extent)
+                ]).cropped(to: extent)
             }
             if forExport {
                 ci = applyBayerDither(ci)
             }
         }
-        let w = base.extent.width
+        let w = extent.width
+        // 2.5) 局部蒙版（每个蒙版：调整版与当前图按蒙版混合）
+        for mask in recipe.masks where mask.hasAdjustment {
+            ci = applyLocalMask(ci, mask: mask, extent: extent)
+        }
         // 3) 清晰度双尺度（PhotoCraft 多尺度思路：细+中两档高斯差分/非锐化）
         if recipe.clarity != 0 {
             let amt = recipe.clarity / 100.0
@@ -232,19 +368,19 @@ public final class ColorGradeEngine {
                 ci = ci.applyingFilter("CIUnsharpMask", parameters: [
                     kCIInputRadiusKey: max(1.0, w * 0.004),
                     kCIInputIntensityKey: amt * 0.6
-                ]).cropped(to: base.extent)
+                ]).cropped(to: extent)
                 ci = ci.applyingFilter("CIUnsharpMask", parameters: [
                     kCIInputRadiusKey: max(2.0, w * 0.02),
                     kCIInputIntensityKey: amt * 0.9
-                ]).cropped(to: base.extent)
+                ]).cropped(to: extent)
             } else {
                 let blurred = ci.applyingFilter("CIGaussianBlur", parameters: [
                     kCIInputRadiusKey: max(1.0, w * 0.006)
-                ]).cropped(to: base.extent)
+                ]).cropped(to: extent)
                 ci = ci.applyingFilter("CIDissolveTransition", parameters: [
                     kCIInputTargetImageKey: blurred,
                     kCIInputTimeKey: min(1.0, -amt)
-                ]).cropped(to: base.extent)
+                ]).cropped(to: extent)
             }
         }
         // 4) 降噪
@@ -252,21 +388,21 @@ public final class ColorGradeEngine {
             ci = ci.applyingFilter("CINoiseReduction", parameters: [
                 "inputNoiseLevel": recipe.noise / 100.0 * 0.08,
                 "inputSharpness": 0.4
-            ]).cropped(to: base.extent)
+            ]).cropped(to: extent)
         }
         // 5) 锐化（最后，半径随渲染尺寸缩放，预览/导出观感一致）
         if recipe.sharpen > 0 {
             ci = ci.applyingFilter("CISharpenLuminance", parameters: [
                 kCIInputRadiusKey: max(0.5, w / 1400.0 * 1.6),
                 kCIInputSharpnessKey: recipe.sharpen / 100.0 * 1.6
-            ]).cropped(to: base.extent)
+            ]).cropped(to: extent)
         }
         // 6) 暗角
         if recipe.vignette != 0 {
             ci = ci.applyingFilter("CIVignette", parameters: [
                 kCIInputIntensityKey: recipe.vignette / 100.0 * 1.4,
-                kCIInputRadiusKey: max(base.extent.width, base.extent.height) * 0.75
-            ]).cropped(to: base.extent)
+                kCIInputRadiusKey: max(extent.width, extent.height) * 0.75
+            ]).cropped(to: extent)
         }
         // 7) 颗粒（坐标锚定：随机图原点固定，颗粒尺寸随图宽缩放，
         //    预览/导出颗粒位置与大小一致）
@@ -274,19 +410,183 @@ public final class ColorGradeEngine {
             if let noise = CIFilter(name: "CIRandomGenerator")?.outputImage {
                 let cell = max(1.0, w / 1400.0)
                 let scaled = noise.transformed(by: CGAffineTransform(scaleX: cell, y: cell))
-                    .cropped(to: base.extent)
+                    .cropped(to: extent)
                 let amt = recipe.grain / 100.0
                 let gray = scaled.applyingFilter("CIColorControls", parameters: [
                     kCIInputSaturationKey: 0.0,
                     kCIInputContrastKey: amt * 0.9,
                     kCIInputBrightnessKey: 0.0
-                ]).cropped(to: base.extent)
+                ]).cropped(to: extent)
                 ci = gray.applyingFilter("CIOverlayBlendMode", parameters: [
                     kCIInputBackgroundImageKey: ci
-                ]).cropped(to: base.extent)
+                ]).cropped(to: extent)
             }
         }
-        return context.createCGImage(ci, from: base.extent)
+        return context.createCGImage(ci, from: extent)
+    }
+
+    // MARK: 裁剪 / 局部蒙版
+
+    /// 翻转 -> 90° 旋转 -> 拉直 -> 按归一化 rect 裁剪，输出原点归一。
+    private func applyCrop(_ image: CIImage, crop: CropSettings) -> CIImage {
+        if crop.isIdentity { return image }
+        var ci = image
+        if crop.flipH {
+            ci = ci.transformed(by: CGAffineTransform(scaleX: -1, y: 1))
+        }
+        let steps = ((crop.rotation90 % 4) + 4) % 4
+        if steps != 0 {
+            // CI 坐标 y 向上：顺时针 90° = 绕中心 -90°
+            let angle = -Double(steps) * Double.pi / 2
+            let c = CGPoint(x: ci.extent.midX, y: ci.extent.midY)
+            let t = CGAffineTransform(translationX: c.x, y: c.y)
+                .rotated(by: CGFloat(angle))
+                .translatedBy(x: -c.x, y: -c.y)
+            ci = ci.transformed(by: t)
+        }
+        if crop.straighten != 0 {
+            let angle = crop.straighten * Double.pi / 180
+            let c = CGPoint(x: ci.extent.midX, y: ci.extent.midY)
+            let t = CGAffineTransform(translationX: c.x, y: c.y)
+                .rotated(by: CGFloat(angle))
+                .translatedBy(x: -c.x, y: -c.y)
+            ci = ci.transformed(by: t)
+        }
+        // 归一化原点后按 rect 裁（rect 左上原点，CI 左下原点要翻 y）
+        ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.minX, y: -ci.extent.minY))
+        let W = ci.extent.width, H = ci.extent.height
+        let rx = min(max(crop.x, 0), 0.98), ry = min(max(crop.y, 0), 0.98)
+        let rw = min(max(crop.w, 0.02), 1 - rx), rh = min(max(crop.h, 0.02), 1 - ry)
+        let rect = CGRect(x: rx * W, y: (1 - ry - rh) * H, width: rw * W, height: rh * H)
+        ci = ci.cropped(to: rect)
+        ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.minX, y: -ci.extent.minY))
+        return ci
+    }
+
+    /// 单个局部蒙版：用子配方烘 cube 得到调整版（清晰度/锐化空间处理），
+    /// 再 CIBlendWithMask 按蒙版混合。蒙版按当前渲染尺寸生成，导出即原尺寸。
+    private func applyLocalMask(_ image: CIImage, mask: LocalMask, extent: CGRect) -> CIImage {
+        var sub = GradeRecipe()
+        sub.exposure = mask.exposure / 100.0 * 2.5
+        sub.contrast = mask.contrast
+        sub.highlights = mask.highlights
+        sub.shadows = mask.shadows
+        sub.saturation = mask.saturation
+        sub.temperatureK = min(max(6500 - mask.temperature * 25, 2500), 10000)
+        let cube = Self.bakeCube(recipe: sub, size: cubeSize, skipExposureWB: false)
+        var adjusted = image.applyingFilter("CIColorCubeWithColorSpace", parameters: [
+            "inputCubeDimension": cubeSize,
+            "inputCubeData": cube,
+            "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB)!
+        ]).cropped(to: extent)
+        let w = extent.width
+        if mask.clarity != 0 {
+            let amt = mask.clarity / 100.0
+            if amt > 0 {
+                adjusted = adjusted.applyingFilter("CIUnsharpMask", parameters: [
+                    kCIInputRadiusKey: max(2.0, w * 0.02),
+                    kCIInputIntensityKey: amt * 0.9
+                ]).cropped(to: extent)
+            } else {
+                let blurred = adjusted.applyingFilter("CIGaussianBlur", parameters: [
+                    kCIInputRadiusKey: max(1.0, w * 0.006)
+                ]).cropped(to: extent)
+                adjusted = adjusted.applyingFilter("CIDissolveTransition", parameters: [
+                    kCIInputTargetImageKey: blurred,
+                    kCIInputTimeKey: min(1.0, -amt)
+                ]).cropped(to: extent)
+            }
+        }
+        if mask.sharpen > 0 {
+            adjusted = adjusted.applyingFilter("CISharpenLuminance", parameters: [
+                kCIInputRadiusKey: max(0.5, w / 1400.0 * 1.6),
+                kCIInputSharpnessKey: mask.sharpen / 100.0 * 1.6
+            ]).cropped(to: extent)
+        }
+        guard let maskImage = Self.maskCIImage(mask: mask, size: extent.size) else { return image }
+        return adjusted.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: image,
+            kCIInputMaskImageKey: maskImage
+        ]).cropped(to: extent)
+    }
+
+    /// 蒙版位图（白=全效）：CoreGraphics 按目标尺寸绘制，羽化用高斯模糊。
+    private static func maskCIImage(mask: LocalMask, size: CGSize) -> CIImage? {
+        let W = max(2, Int(size.width.rounded())), H = max(2, Int(size.height.rounded()))
+        guard let ctx = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8,
+                                  bytesPerRow: W, space: CGColorSpaceCreateDeviceGray(),
+                                  bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        // CGContext 原点左下；翻成左上原点与归一化坐标一致
+        ctx.translateBy(x: 0, y: CGFloat(H))
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.setFillColor(gray: 0, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: W, height: H))
+        let fw = CGFloat(W), fh = CGFloat(H)
+        let feather = min(max(mask.feather, 0), 100) / 100.0
+        switch mask.kind {
+        case "linear":
+            // 羽化拉长渐变带：沿方向把起止点外扩
+            let p0 = CGPoint(x: CGFloat(mask.x0) * fw, y: CGFloat(mask.y0) * fh)
+            let p1 = CGPoint(x: CGFloat(mask.x1) * fw, y: CGFloat(mask.y1) * fh)
+            let dx = p1.x - p0.x, dy = p1.y - p0.y
+            let ext = CGFloat(feather) * 0.9
+            let start = CGPoint(x: p0.x - dx * ext, y: p0.y - dy * ext)
+            let end = CGPoint(x: p1.x + dx * ext, y: p1.y + dy * ext)
+            let colors = [CGColor(gray: 1, alpha: 1), CGColor(gray: 0, alpha: 1)] as CFArray
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(),
+                                     colors: colors, locations: [0, 1]) {
+                ctx.drawLinearGradient(grad, start: start, end: end,
+                                       options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            }
+        case "radial":
+            let cx = CGFloat(mask.cx) * fw, cy = CGFloat(mask.cy) * fh
+            let rx = max(4, CGFloat(mask.rx) * fw), ry = max(4, CGFloat(mask.ry) * fh)
+            ctx.saveGState()
+            ctx.translateBy(x: cx, y: cy)
+            ctx.scaleBy(x: rx / ry, y: 1)
+            let colors = [CGColor(gray: 1, alpha: 1), CGColor(gray: 0, alpha: 1)] as CFArray
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(),
+                                     colors: colors, locations: [0, 1]) {
+                let inner = ry * CGFloat(max(0, 1 - feather))
+                ctx.drawRadialGradient(grad, startCenter: .zero, startRadius: inner,
+                                       endCenter: .zero, endRadius: ry,
+                                       options: [.drawsBeforeStartLocation])
+            }
+            ctx.restoreGState()
+        default: // brush
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            for stroke in mask.strokes where !stroke.points.isEmpty {
+                ctx.setStrokeColor(gray: stroke.erase ? 0 : 1, alpha: 1)
+                ctx.setLineWidth(max(2, CGFloat(stroke.radius) * 2 * fw))
+                let pts = stroke.points.map { CGPoint(x: CGFloat($0.x) * fw, y: CGFloat($0.y) * fh) }
+                if pts.count == 1 {
+                    ctx.setFillColor(gray: stroke.erase ? 0 : 1, alpha: 1)
+                    let r = max(1, CGFloat(stroke.radius) * fw)
+                    ctx.fillEllipse(in: CGRect(x: pts[0].x - r, y: pts[0].y - r, width: r * 2, height: r * 2))
+                } else {
+                    ctx.beginPath()
+                    ctx.move(to: pts[0])
+                    for pt in pts.dropFirst() { ctx.addLine(to: pt) }
+                    ctx.strokePath()
+                }
+            }
+        }
+        guard let cg = ctx.makeImage() else { return nil }
+        // CG 位图顶行 = 归一化 y 小的一侧，CIImage(cgImage:) 渲染时保持朝向，
+        // 与画面左上原点的归一化坐标一致，不需再翻。
+        var ci = CIImage(cgImage: cg)
+        if mask.kind == "brush", feather > 0 {
+            let radius = CGFloat(feather) * min(fw, fh) * 0.03
+            if radius > 0.5 {
+                ci = ci.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+                    .cropped(to: CGRect(x: 0, y: 0, width: fw, height: fh))
+            }
+        }
+        if mask.inverted {
+            ci = ci.applyingFilter("CIColorInvert").cropped(to: CGRect(x: 0, y: 0, width: fw, height: fh))
+        }
+        return ci
     }
 
     /// Bayer 4x4 有序抖动 ±½ 级，防 LUT 导出色带（PhotoCraft 颜色查找抖动思路）。
