@@ -22,13 +22,13 @@ check("App onOpenURL 接入", "onOpenURL" in app and "receiveExternalFile" in ap
 check("update 主线程护栏", "Thread.isMainThread" in src)
 
 plist = plistlib.loads((root / "Z30Control/Info.plist").read_bytes())
-check("版本 1.0.53/54", plist["CFBundleShortVersionString"] == "1.0.53" and plist["CFBundleVersion"] == "54")
+check("版本 1.0.54/55", plist["CFBundleShortVersionString"] == "1.0.54" and plist["CFBundleVersion"] == "55")
 types = plist.get("CFBundleDocumentTypes", [])
 check("文档类型 YF4/cube/NP3", types and set(types[0]["LSItemContentTypes"]) ==
       {"com.z30control.yf4", "com.z30control.cube", "com.z30control.np3"})
 decls = {d["UTTypeIdentifier"] for d in plist.get("UTImportedTypeDeclarations", [])}
 check("UTI 声明齐全", decls == {"com.z30control.yf4", "com.z30control.cube", "com.z30control.np3"})
 yml = (root / "project.yml").read_text()
-check("project.yml 版本一致", "MARKETING_VERSION: 1.0.53" in yml and "CURRENT_PROJECT_VERSION: 54" in yml)
+check("project.yml 版本一致", "MARKETING_VERSION: 1.0.54" in yml and "CURRENT_PROJECT_VERSION: 55" in yml)
 check("无 DelCstPicCtrl", "DelCstPicCtrl" not in src)
 sys.exit(1 if fails else 0)

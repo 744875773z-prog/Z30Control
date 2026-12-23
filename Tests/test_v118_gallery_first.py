@@ -93,7 +93,7 @@ def run():
     # v1.0.28 起 4 个 Tab（多了机身滤镜）；v1.0.29 沿用
     check("4 个 Tab（控制/实时取景/图库/LUT）",
           "case gallery = 2" in tabs and "case control = 0" in tabs and "case liveView = 1" in tabs
-          and "case lut = 3" in tabs)
+          and "case grade = 3" in tabs and "case lut = 4" in tabs)
 
     print("== UsbCameraManager：不再自动下载/自动存相册 ==")
     check("sessionCapturedPhotos 已删", "sessionCapturedPhotos" not in usb)

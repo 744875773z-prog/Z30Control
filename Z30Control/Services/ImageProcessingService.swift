@@ -35,67 +35,7 @@ public enum ImageProcessingService {
         return renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: newSize)) }
     }
 
-    public struct Adjustments {
-        public var exposure: Double = 0
-        public var contrast: Double = 1
-        public var highlights: Double = 1
-        public var shadows: Double = 0
-        public var saturation: Double = 1
-        public var temperature: Double = 0
-        public var tint: Double = 0
-        public var sharpness: Double = 0
-        public var vignette: Double = 0
-        public var rotationQuarterTurns: Int = 0
-        public var cropAspect: Double? = nil
-        public init() {}
-    }
-
-    public static func render(_ image: UIImage, adjustments a: Adjustments) -> UIImage? {
-        guard var ci = CIImage(image: image) else { return nil }
-        ci = ci.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: a.exposure])
-        ci = ci.applyingFilter("CIColorControls", parameters: [
-            kCIInputContrastKey: a.contrast,
-            kCIInputSaturationKey: a.saturation
-        ])
-        ci = ci.applyingFilter("CIHighlightShadowAdjust", parameters: [
-            "inputHighlightAmount": a.highlights,
-            "inputShadowAmount": a.shadows
-        ])
-        if a.temperature != 0 || a.tint != 0 {
-            ci = ci.applyingFilter("CITemperatureAndTint", parameters: [
-                "inputNeutral": CIVector(x: 6500 + CGFloat(a.temperature * 2500), y: CGFloat(a.tint * 80)),
-                "inputTargetNeutral": CIVector(x: 6500, y: 0)
-            ])
-        }
-        if a.sharpness > 0 {
-            ci = ci.applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: a.sharpness])
-        }
-        if a.vignette > 0 {
-            ci = ci.applyingFilter("CIVignette", parameters: [
-                kCIInputIntensityKey: a.vignette,
-                kCIInputRadiusKey: max(ci.extent.width, ci.extent.height) * 0.75
-            ])
-        }
-        if let aspect = a.cropAspect, aspect > 0 {
-            let e = ci.extent
-            let current = Double(e.width / e.height)
-            var rect = e
-            if current > aspect {
-                let w = e.height * CGFloat(aspect)
-                rect = CGRect(x: e.minX + (e.width - w) / 2, y: e.minY, width: w, height: e.height)
-            } else {
-                let h = e.width / CGFloat(aspect)
-                rect = CGRect(x: e.minX, y: e.minY + (e.height - h) / 2, width: e.width, height: h)
-            }
-            ci = ci.cropped(to: rect)
-        }
-        let turns = ((a.rotationQuarterTurns % 4) + 4) % 4
-        if turns != 0 {
-            ci = ci.oriented(forExifOrientation: [1, 6, 3, 8][turns])
-        }
-        guard let cg = context.createCGImage(ci, from: ci.extent) else { return nil }
-        return UIImage(cgImage: cg)
-    }
+    // v1.0.54：旧 9 滑杆编辑管线已撤，调色走 ColorGradeEngine。
 
     public enum SynthesisMode: String {
         case average = "多帧降噪/长曝光"

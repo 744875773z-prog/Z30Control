@@ -12,14 +12,16 @@ import SwiftUI
 public enum MainTabItem: Int, CaseIterable {
     case control = 0      // 控制
     case liveView = 1     // 实时取景
-    case gallery = 2      // 图库（兼后期）
-    case lut = 3          // LUT（照片 LUT / 云创色彩 / 下载库）
+    case gallery = 2      // 图库
+    case grade = 3        // 调色（v1.0.54 新增，旧图库编辑入口撤掉）
+    case lut = 4          // LUT（照片 LUT / 下载库）
 
     var title: String {
         switch self {
         case .control: return "控制"
         case .liveView: return "实时取景"
         case .lut: return "LUT"
+        case .grade: return "调色"
         case .gallery: return "图库"
         }
     }
@@ -29,6 +31,7 @@ public enum MainTabItem: Int, CaseIterable {
         case .control: return "camera.fill"
         case .liveView: return "viewfinder"
         case .lut: return "paintpalette.fill"
+        case .grade: return "slider.horizontal.3"
         case .gallery: return "photo.stack.fill"
         }
     }
@@ -36,6 +39,7 @@ public enum MainTabItem: Int, CaseIterable {
 
 public struct RootTabView: View {
     @ObservedObject private var connectionService = CameraConnectionService.shared
+    @ObservedObject private var gradeInbox = GradeInbox.shared
     private var cameraState: CameraState { connectionService.cameraState }
     @State private var selectedTab: MainTabItem = .control
     
@@ -63,6 +67,8 @@ public struct RootTabView: View {
                         })
                     case .gallery:
                         CameraGalleryView()
+                    case .grade:
+                        ColorGradeView()
                     case .lut:
                         LutCenterView()
                     }
@@ -83,6 +89,9 @@ public struct RootTabView: View {
                 (selectedTab == .liveView ? Color.black : Color.white)
                     .ignoresSafeArea()
             )
+        }
+        .onChange(of: gradeInbox.pending?.filename) { filename in
+            if filename != nil { selectedTab = .grade }
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .ignoresSafeArea(.container, edges: .bottom) // 底部直通物理边缘

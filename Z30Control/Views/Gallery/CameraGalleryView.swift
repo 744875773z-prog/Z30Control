@@ -533,7 +533,6 @@ public struct PhotoExportSheet: View {
     @State private var scale: CGFloat = 1.0
     @State private var lastScale: CGFloat = 1.0
     @State private var originalData: Data?
-    @State private var showEditor = false
 
     public init(item: CameraMediaItem) {
         self.item = item
@@ -611,11 +610,15 @@ public struct PhotoExportSheet: View {
 
                 Button(action: {
                     NikonTheme.triggerHaptic(style: .light)
-                    showEditor = true
+                    // v1.0.54：旧编辑页撤掉，送到「调色」标签页调
+                    if let data = originalData {
+                        GradeInbox.shared.send(filename: item.filename, data: data)
+                        presentationMode.wrappedValue.dismiss()
+                    }
                 }) {
                     HStack(spacing: 6) {
                         Image(systemName: "slider.horizontal.3")
-                        Text(UserDefaults.standard.bool(forKey: "z30.edited.\(item.filename)") ? "编辑（已修）" : "编辑")
+                        Text(UserDefaults.standard.bool(forKey: "z30.edited.\(item.filename)") ? "调色（已修）" : "调色")
                             .font(.system(size: 14, weight: .bold))
                     }
                     .frame(maxWidth: .infinity).frame(height: 44)
@@ -654,11 +657,6 @@ public struct PhotoExportSheet: View {
                 Spacer()
             }
             .background(NikonTheme.bgPure.ignoresSafeArea())
-            .sheet(isPresented: $showEditor) {
-                if let data = originalData {
-                    PhotoEditorView(filename: item.filename, data: data)
-                }
-            }
             .navigationTitle(item.filename)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

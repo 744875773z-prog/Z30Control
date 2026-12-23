@@ -233,9 +233,9 @@ for rel in NEW_FILES:
 # ---------------------------------------------------------------- 8. 版本 + 入口 + NP3 不动
 YML = read("project.yml")
 PLIST = read("Z30Control/Info.plist")
-check("版本 1.0.53 / build 54 两处一致",
-      "MARKETING_VERSION: 1.0.53" in YML and "CURRENT_PROJECT_VERSION: 54" in YML and
-      "<string>1.0.53</string>" in PLIST and "<string>54</string>" in PLIST)
+check("版本 1.0.54 / build 55 两处一致",
+      "MARKETING_VERSION: 1.0.54" in YML and "CURRENT_PROJECT_VERSION: 55" in YML and
+      "<string>1.0.54</string>" in PLIST and "<string>55</string>" in PLIST)
 check("project.yml 没有 info: 块（忽略注释行）",
       not any(re.match(r"\s*info\s*:", ln) for ln in YML.splitlines()
               if not ln.strip().startswith("#")))
@@ -244,7 +244,7 @@ check("控制页不再挂机身滤镜入口（入口已移到标签页）",
       "PictCtrlView()" not in CTRL and "pictCtrlEntryCard" not in CTRL)
 TAB = read("Z30Control/App/RootTabView.swift")
 check("标签页：图库在取景和 LUT 之间",
-      "case gallery = 2" in TAB and "case lut = 3" in TAB)
+      "case gallery = 2" in TAB and "case grade = 3" in TAB and "case lut = 4" in TAB)
 check("标签页标题「LUT」", 'case .lut: return "LUT"' in TAB)
 check("标签页分发 LutCenterView", "LutCenterView()" in TAB)
 VIEW = read("Z30Control/Views/Control/PictCtrlView.swift")

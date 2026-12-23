@@ -134,7 +134,7 @@ PRESETS = read("Z30Control/Models/PictCtrlPresets.swift")
 check("121 套内置预设还在", PRESETS.count('payloadBase64: "') == 121)
 check("LUT tab 在图库之后",
       "case gallery = 2" in read("Z30Control/App/RootTabView.swift")
-      and "case lut = 3" in read("Z30Control/App/RootTabView.swift"))
+      and "case grade = 3" in read("Z30Control/App/RootTabView.swift") and "case lut = 4" in read("Z30Control/App/RootTabView.swift"))
 all_src = "\n".join(open(p, encoding="utf-8").read() for p in all_swift())
 code_src = "\n".join("\n".join(code_lines(open(p, encoding="utf-8").read()))
                      for p in all_swift())
@@ -145,11 +145,11 @@ check("仍无 0x90CE 删槽代码（注释除外）",
 print("== 6. 版本 + iOS 14 护栏 ==")
 yml = read("project.yml")
 plist = read("Z30Control/Info.plist")
-check("版本 1.0.53 / build 54 两处一致",
-      "MARKETING_VERSION: 1.0.53" in yml
-      and "CURRENT_PROJECT_VERSION: 54" in yml
-      and "<string>1.0.53</string>" in plist
-      and "<string>54</string>" in plist)
+check("版本 1.0.54 / build 55 两处一致",
+      "MARKETING_VERSION: 1.0.54" in yml
+      and "CURRENT_PROJECT_VERSION: 55" in yml
+      and "<string>1.0.54</string>" in plist
+      and "<string>55</string>" in plist)
 check("部署目标还是 14.0", 'deploymentTarget: "14.0"' in yml)
 check("project.yml 没有 info: 块（忽略注释行）",
       not any(re.match(r"\s*info\s*:", ln) for ln in yml.splitlines()
