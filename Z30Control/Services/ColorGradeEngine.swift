@@ -249,8 +249,7 @@ public final class ColorGradeEngine {
 
     private let context: CIContext
     private let cubeSize = 33
-    private var cubeCacheKey: String = ""
-    private var cubeCacheData: Data?
+    private var cubeCache: [String: Data] = [:]
     private var lutCubeCache: [String: (size: Int, data: Data)] = [:]
     private let lock = NSLock()
 
@@ -473,7 +472,7 @@ public final class ColorGradeEngine {
         sub.shadows = mask.shadows
         sub.saturation = mask.saturation
         sub.temperatureK = min(max(6500 - mask.temperature * 25, 2500), 10000)
-        let cube = Self.bakeCube(recipe: sub, size: cubeSize, skipExposureWB: false)
+        let cube = bakedCube(recipe: sub, skipExposureWB: false)
         var adjusted = image.applyingFilter("CIColorCubeWithColorSpace", parameters: [
             "inputCubeDimension": cubeSize,
             "inputCubeData": cube,
@@ -710,7 +709,7 @@ public final class ColorGradeEngine {
             }
         }
         if let result = result {
-            lock.lock(); lutCubeCache[key] = result; lock.unlock()
+            lock.lock(); if lutCubeCache.count >= 4 { lutCubeCache.removeAll() }; lutCubeCache[key] = result; lock.unlock()
         }
         return result
     }
@@ -759,13 +758,24 @@ public final class ColorGradeEngine {
     // MARK: - cube 烘焙
 
     private func bakedCube(recipe: GradeRecipe, skipExposureWB: Bool) -> Data {
-        let keyData = (try? JSONEncoder().encode(recipe)) ?? Data()
+        // v1.0.56 性能：缓存键只含逐点参数，改裁剪/蒙版/锐化/暗角/LUT
+        // 不再白烘一遍 33^3 cube；多条目缓存让主配方与蒙版子配方共存。
+        var pointwise = recipe
+        pointwise.crop = CropSettings()
+        pointwise.masks = []
+        pointwise.clarity = 0; pointwise.noise = 0; pointwise.sharpen = 0
+        pointwise.vignette = 0; pointwise.grain = 0
+        pointwise.lutPresetID = nil; pointwise.lutCustomFile = nil; pointwise.lutStrength = 0
+        let keyData = (try? JSONEncoder().encode(pointwise)) ?? Data()
         let key = "\(skipExposureWB)-\(keyData.base64EncodedString())"
         lock.lock()
-        if key == cubeCacheKey, let data = cubeCacheData { lock.unlock(); return data }
+        if let data = cubeCache[key] { lock.unlock(); return data }
         lock.unlock()
         let data = Self.bakeCube(recipe: recipe, size: cubeSize, skipExposureWB: skipExposureWB)
-        lock.lock(); cubeCacheKey = key; cubeCacheData = data; lock.unlock()
+        lock.lock()
+        if cubeCache.count >= 8 { cubeCache.removeAll() }
+        cubeCache[key] = data
+        lock.unlock()
         return data
     }
 

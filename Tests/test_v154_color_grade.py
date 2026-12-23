@@ -1,4 +1,4 @@
-"""v1.0.55: 全量调色标签（PhotoCraft 算法思路）+ 图库旧编辑入口撤掉。"""
+"""v1.0.56: 全量调色标签（PhotoCraft 算法思路）+ 图库旧编辑入口撤掉。"""
 import pathlib, plistlib, sys, os
 root = pathlib.Path(__file__).resolve().parent.parent
 def read(rel): return (root / rel).read_text()
@@ -50,8 +50,8 @@ check("RAW解码阶段曝光白平衡", "CIRAWFilter" in eng and "neutralTempera
 check("PhotoCraft出处注释", "PhotoCraft" in eng and "MIT OR Apache-2.0" in eng)
 check("iOS14无Canvas", "Canvas {" not in view)
 plist = plistlib.loads((root / "Z30Control/Info.plist").read_bytes())
-check("版本 1.0.55/55", plist["CFBundleShortVersionString"] == "1.0.55" and plist["CFBundleVersion"] == "56")
+check("版本 1.0.56/55", plist["CFBundleShortVersionString"] == "1.0.56" and plist["CFBundleVersion"] == "57")
 yml = read("project.yml")
-check("project.yml 版本一致", "MARKETING_VERSION: 1.0.55" in yml and "CURRENT_PROJECT_VERSION: 56" in yml)
+check("project.yml 版本一致", "MARKETING_VERSION: 1.0.56" in yml and "CURRENT_PROJECT_VERSION: 57" in yml)
 check("无 DelCstPicCtrl", "DelCstPicCtrl" not in eng + view)
 sys.exit(1 if fails else 0)

@@ -145,11 +145,11 @@ check("仍无 0x90CE 删槽代码（注释除外）",
 print("== 6. 版本 + iOS 14 护栏 ==")
 yml = read("project.yml")
 plist = read("Z30Control/Info.plist")
-check("版本 1.0.55 / build 56 两处一致",
-      "MARKETING_VERSION: 1.0.55" in yml
-      and "CURRENT_PROJECT_VERSION: 56" in yml
-      and "<string>1.0.55</string>" in plist
-      and "<string>56</string>" in plist)
+check("版本 1.0.56 / build 57 两处一致",
+      "MARKETING_VERSION: 1.0.56" in yml
+      and "CURRENT_PROJECT_VERSION: 57" in yml
+      and "<string>1.0.56</string>" in plist
+      and "<string>57</string>" in plist)
 check("部署目标还是 14.0", 'deploymentTarget: "14.0"' in yml)
 check("project.yml 没有 info: 块（忽略注释行）",
       not any(re.match(r"\s*info\s*:", ln) for ln in yml.splitlines()

@@ -93,6 +93,8 @@ public struct ColorGradeView: View {
     @State private var brushRadius: Double = 0.06
     @State private var brushErase = false
     @State private var hiResPreview = false
+    @State private var resetZoomToken = 0
+    private static let renderQueue = DispatchQueue(label: "grade.render", qos: .userInitiated)
 
     public init() {}
 
@@ -250,6 +252,7 @@ public struct ColorGradeView: View {
                 image: showOriginal ? originalPreview : preview,
                 photoID: selectedID,
                 overlayMode: overlayMode,
+                resetZoomToken: resetZoomToken,
                 onTapChrome: {
                     withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() }
                 },
@@ -307,11 +310,20 @@ public struct ColorGradeView: View {
                 VStack {
                     Spacer()
                     HStack {
-                        Text(showOriginal ? "原图" : "双指缩放 · 双击放大 · 长按原图 · 单击收面板")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 8).padding(.vertical, 4)
-                            .background(Color.black.opacity(0.5)).cornerRadius(6)
+                        if showOriginal {
+                            Text("原图")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(Color.black.opacity(0.5)).cornerRadius(6)
+                        }
+                        Button(action: { resetZoomToken += 1 }) {
+                            Text("适应屏幕")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(Color.black.opacity(0.5)).cornerRadius(6)
+                        }
                         Spacer()
                         if let busyText = busyText {
                             Text(busyText)
@@ -1166,7 +1178,12 @@ public struct ColorGradeView: View {
         // 放大看细节时渲染更高清（真实像素，不是拉伸模糊）
         let maxDim = hiResPreview ? previewMaxDimension * 2 : previewMaxDimension
         let needOriginal = originalPreview == nil
-        DispatchQueue.global(qos: .userInitiated).async {
+        // v1.0.56 性能：串行渲染队列 + 过期帧开工前跳过，拖滑杆不再
+        // 并发渲染一堆注定被丢弃的帧抢 CPU/GPU。
+        Self.renderQueue.async {
+            var stale = false
+            DispatchQueue.main.sync { stale = token != renderToken }
+            if stale { return }
             let rendered = ColorGradeEngine.shared.render(source: source, recipe: recipe, maxDimension: maxDim)
             let original = needOriginal
                 ? ColorGradeEngine.shared.render(source: source, recipe: originalRecipe, maxDimension: maxDim)
@@ -1306,16 +1323,18 @@ public struct ColorGradeView: View {
             var failed = 0
             let semaphore = DispatchSemaphore(value: 0)
             for photo in list {
-                guard let jpeg = ColorGradeEngine.shared.exportJPEG(source: photo.source, recipe: photo.recipe) else {
+              autoreleasepool {
+                if let jpeg = ColorGradeEngine.shared.exportJPEG(source: photo.source, recipe: photo.recipe) {
+                    let base = (photo.source.filename as NSString).deletingPathExtension
+                    MediaSyncService.shared.saveImageDataToPhotos(jpeg, filename: base + "_graded.jpg") { ok in
+                        if ok { done += 1 } else { failed += 1 }
+                        semaphore.signal()
+                    }
+                    semaphore.wait()
+                } else {
                     failed += 1
-                    continue
                 }
-                let base = (photo.source.filename as NSString).deletingPathExtension
-                MediaSyncService.shared.saveImageDataToPhotos(jpeg, filename: base + "_graded.jpg") { ok in
-                    if ok { done += 1 } else { failed += 1 }
-                    semaphore.signal()
-                }
-                semaphore.wait()
+              }
                 let finished = done + failed
                 DispatchQueue.main.async { busyText = "正在导出 \(finished)/\(list.count)…" }
             }

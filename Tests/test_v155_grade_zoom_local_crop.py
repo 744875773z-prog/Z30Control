@@ -1,4 +1,4 @@
-"""v1.0.55: 调色大图预览/缩放/局部蒙版/裁剪（Yuan 真机反馈）。"""
+"""v1.0.56: 调色大图预览/缩放/局部蒙版/裁剪（Yuan 真机反馈）。"""
 import pathlib, plistlib, sys
 root = pathlib.Path(__file__).resolve().parent.parent
 def read(rel): return (root / rel).read_text()
@@ -47,8 +47,8 @@ check("预设含蒙版裁剪", "var masks" in eng and "var crop" in eng)
 check("工具栏横滑11组", "ScrollView(.horizontal" in view and "GradeTool.allCases" in view)
 check("iOS14无Canvas", "Canvas {" not in view + canvas)
 plist = plistlib.loads((root / "Z30Control/Info.plist").read_bytes())
-check("版本 1.0.55/56", plist["CFBundleShortVersionString"] == "1.0.55" and plist["CFBundleVersion"] == "56")
+check("版本 1.0.56/56", plist["CFBundleShortVersionString"] == "1.0.56" and plist["CFBundleVersion"] == "57")
 yml = read("project.yml")
-check("project.yml 版本一致", "MARKETING_VERSION: 1.0.55" in yml and "CURRENT_PROJECT_VERSION: 56" in yml)
+check("project.yml 版本一致", "MARKETING_VERSION: 1.0.56" in yml and "CURRENT_PROJECT_VERSION: 57" in yml)
 check("无 DelCstPicCtrl", "DelCstPicCtrl" not in eng + view + canvas)
 sys.exit(1 if fails else 0)

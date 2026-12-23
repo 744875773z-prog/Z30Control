@@ -20,6 +20,7 @@ struct GradePhotoCanvas: UIViewRepresentable {
     var image: UIImage?
     var photoID: UUID?
     var overlayMode: GradeOverlayMode
+    var resetZoomToken: Int = 0
     var onTapChrome: () -> Void
     var onLongPressOriginal: (Bool) -> Void
     var onZoomRatio: (Double) -> Void
@@ -82,7 +83,13 @@ struct GradePhotoCanvas: UIViewRepresentable {
         default: editing = true
         }
         scroll.panGestureRecognizer.isEnabled = !editing
+        scroll.pinchGestureRecognizer?.isEnabled = true
         c.longPress?.isEnabled = !editing
+        c.handleOverlayTransition(editing: editing)
+        if c.lastResetZoomToken != resetZoomToken {
+            c.lastResetZoomToken = resetZoomToken
+            c.fitToScreen(animated: true)
+        }
         if let image = image {
             if c.currentPhotoID != photoID {
                 c.currentPhotoID = photoID
@@ -104,6 +111,11 @@ struct GradePhotoCanvas: UIViewRepresentable {
         var currentPhotoID: UUID?
         private var fittedForSize: CGSize = .zero
         private var imageSize: CGSize = .zero
+        private var lastFitScale: CGFloat = 0
+        private var wasEditing = false
+        private var savedZoomRatio: CGFloat = 1
+        private var savedCenterNorm = CGPoint(x: 0.5, y: 0.5)
+        var lastResetZoomToken = 0
 
         init(_ parent: GradePhotoCanvas) { self.parent = parent }
 
@@ -119,7 +131,12 @@ struct GradePhotoCanvas: UIViewRepresentable {
             overlay.frame = content.bounds
             scroll.contentSize = image.size
             updateZoomLimits()
-            if resetZoom || oldSize == .zero || scroll.bounds == .zero {
+            // v1.0.56 修裁剪变大：旧图处于适应状态时，新图（裁后图<->全图、
+            // 高清重渲染）必须重新适应，不能按旧显示尺寸等比换算成放大。
+            let oldFit = (oldSize.width > 0 && scroll.bounds.width > 0)
+                ? min(scroll.bounds.width / oldSize.width, scroll.bounds.height / oldSize.height) : 0
+            let wasFit = oldFit > 0 && abs(oldZoom - oldFit) < oldFit * 0.02
+            if resetZoom || oldSize == .zero || scroll.bounds == .zero || wasFit || wasEditing {
                 fittedForSize = .zero
                 layoutIfNeeded(forceFit: true)
             } else if oldSize != image.size, oldSize.width > 0 {
@@ -139,15 +156,19 @@ struct GradePhotoCanvas: UIViewRepresentable {
             let fit = min(scroll.bounds.width / imageSize.width,
                           scroll.bounds.height / imageSize.height)
             scroll.minimumZoomScale = fit
+            lastFitScale = fit
             // 100% = 1 图像像素对 1 屏幕像素；上限再放宽一倍看细节
             scroll.maximumZoomScale = max(fit * 10, 2.0 / UIScreen.main.scale)
         }
 
         func layoutIfNeeded(forceFit: Bool = false) {
             guard let scroll = scroll, imageSize.width > 0, scroll.bounds.width > 0 else { return }
+            // 先用旧适应比例判断是否处于适应状态，再更新 limits；
+            // 否则面板开合改变 bounds 后误判为已放大，图片溢出回不来。
+            let wasFit = fittedForSize == .zero || lastFitScale == 0
+                || abs(scroll.zoomScale - lastFitScale) < lastFitScale * 0.02
             updateZoomLimits()
             if forceFit || fittedForSize != scroll.bounds.size {
-                let wasFit = fittedForSize == .zero || abs(scroll.zoomScale - scroll.minimumZoomScale) < 0.001
                 fittedForSize = scroll.bounds.size
                 if forceFit || wasFit {
                     scroll.zoomScale = scroll.minimumZoomScale
@@ -163,6 +184,52 @@ struct GradePhotoCanvas: UIViewRepresentable {
             let insetX = max(0, (scroll.bounds.width - w) / 2)
             let insetY = max(0, (scroll.bounds.height - h) / 2)
             scroll.contentInset = UIEdgeInsets(top: insetY, left: insetX, bottom: insetY, right: insetX)
+        }
+
+        func fitToScreen(animated: Bool) {
+            guard let scroll = scroll, imageSize.width > 0, scroll.bounds.width > 0 else { return }
+            updateZoomLimits()
+            fittedForSize = scroll.bounds.size
+            if animated {
+                scroll.setZoomScale(scroll.minimumZoomScale, animated: true)
+            } else {
+                scroll.zoomScale = scroll.minimumZoomScale
+            }
+            centerContent()
+            scroll.contentOffset = CGPoint(x: -scroll.contentInset.left, y: -scroll.contentInset.top)
+            parent.onZoomRatio(1)
+        }
+
+        /// 进裁剪/局部：保存当前缩放并适应全屏看全图；离开：恢复之前缩放或适应。
+        func handleOverlayTransition(editing: Bool) {
+            guard editing != wasEditing else { return }
+            if editing {
+                if let scroll = scroll, scroll.minimumZoomScale > 0, imageSize.width > 0 {
+                    savedZoomRatio = scroll.zoomScale / scroll.minimumZoomScale
+                    let cx = (scroll.contentOffset.x + scroll.bounds.width / 2) / max(scroll.zoomScale, 0.0001)
+                    let cy = (scroll.contentOffset.y + scroll.bounds.height / 2) / max(scroll.zoomScale, 0.0001)
+                    savedCenterNorm = CGPoint(x: cx / imageSize.width, y: cy / imageSize.height)
+                }
+                wasEditing = true
+                fitToScreen(animated: false)
+            } else {
+                wasEditing = false
+                guard let scroll = scroll, imageSize.width > 0, scroll.bounds.width > 0,
+                      savedZoomRatio > 1.05 else {
+                    fitToScreen(animated: false)
+                    return
+                }
+                updateZoomLimits()
+                let target = min(max(scroll.minimumZoomScale * savedZoomRatio,
+                                     scroll.minimumZoomScale), scroll.maximumZoomScale)
+                scroll.zoomScale = target
+                centerContent()
+                let cx = savedCenterNorm.x * imageSize.width * target
+                let cy = savedCenterNorm.y * imageSize.height * target
+                scroll.contentOffset = CGPoint(x: cx - scroll.bounds.width / 2,
+                                               y: cy - scroll.bounds.height / 2)
+                parent.onZoomRatio(Double(savedZoomRatio))
+            }
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { content }
