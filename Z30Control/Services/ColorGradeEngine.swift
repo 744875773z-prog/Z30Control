@@ -371,7 +371,8 @@ public final class ColorGradeEngine {
             hist.red[Int(r) / 4] += 1
             hist.green[Int(g) / 4] += 1
             hist.blue[Int(b) / 4] += 1
-            let y = Int(0.2126 * Double(r) + 0.7152 * Double(g) + 0.0722 * Double(b))
+            let lum: Double = 0.2126 * Double(r) + 0.7152 * Double(g) + 0.0722 * Double(b)
+            let y = Int(lum)
             hist.luma[min(63, y / 4)] += 1
             if r <= 2 && g <= 2 && b <= 2 { clipS += 1 }
             if r >= 253 && g >= 253 && b >= 253 { clipH += 1 }
