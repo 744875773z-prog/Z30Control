@@ -426,7 +426,7 @@ public struct ColorGradeView: View {
     }
 
     private func hslDotColor(_ index: Int) -> Color {
-        [Color.red, .orange, .yellow, .green, .cyan, .blue, .purple, .pink][index]
+        [Color.red, .orange, .yellow, .green, Color(red: 0, green: 0.8, blue: 0.9), .blue, .purple, .pink][index]
     }
 
     private var curvesPanel: some View {
@@ -1169,7 +1169,7 @@ private struct ColorWheelView: View {
             ZStack {
                 Circle()
                     .fill(AngularGradient(
-                        gradient: Gradient(colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red]),
+                        gradient: Gradient(colors: [.red, .yellow, .green, Color(red: 0, green: 0.8, blue: 0.9), .blue, .purple, .red]),
                         center: .center))
                     .frame(width: size, height: size)
                 Circle()

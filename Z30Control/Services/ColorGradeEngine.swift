@@ -376,7 +376,10 @@ public final class ColorGradeEngine {
             if r <= 2 && g <= 2 && b <= 2 { clipS += 1 }
             if r >= 253 && g >= 253 && b >= 253 { clipH += 1 }
         }
-        let peak = max(1.0, (hist.red + hist.green + hist.blue + hist.luma).max() ?? 1)
+        var peak = 1.0
+        for bins in [hist.red, hist.green, hist.blue, hist.luma] {
+            for v in bins where v > peak { peak = v }
+        }
         hist.red = hist.red.map { $0 / peak }
         hist.green = hist.green.map { $0 / peak }
         hist.blue = hist.blue.map { $0 / peak }
