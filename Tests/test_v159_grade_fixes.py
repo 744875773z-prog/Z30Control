@@ -1,4 +1,4 @@
-"""v1.0.59: 调色页真机录屏五项修复。"""
+"""v1.0.60: 调色页真机录屏五项修复。"""
 import pathlib, plistlib, sys
 root = pathlib.Path(__file__).resolve().parent.parent
 view = (root/"Z30Control/Views/Grade/ColorGradeView.swift").read_text()
@@ -11,8 +11,8 @@ def check(name, cond):
     print(("PASS " if cond else "FAIL ")+name)
     if not cond: fails.append(name)
 
-check("版本 1.0.59/60", plist["CFBundleShortVersionString"]=="1.0.59" and plist["CFBundleVersion"]=="60")
-check("project.yml 一致", "MARKETING_VERSION: 1.0.59" in yml and "CURRENT_PROJECT_VERSION: 60" in yml)
+check("版本 1.0.60/61", plist["CFBundleShortVersionString"]=="1.0.60" and plist["CFBundleVersion"]=="61")
+check("project.yml 一致", "MARKETING_VERSION: 1.0.60" in yml and "CURRENT_PROJECT_VERSION: 61" in yml)
 # 1 顶栏无标题/版本号，导出不换行
 header = view.split("private var headerBar")[1].split("private func headerButton")[0]
 check("顶栏无调色标题", 'Text("调色")' not in header)
@@ -24,11 +24,11 @@ check("手动 oriented 应用一次", "oriented(forExifOrientation:" in engine a
 check("导出 Orientation=1 不二次旋转", "props[kCGImagePropertyOrientation] = 1" in engine)
 # 3 裁剪 fit 锁定
 check("fitLocked 机制", "fitLocked" in canvas and "fitLocked = true" in canvas)
-check("进编辑 fit 全图", "handleOverlayTransition" in canvas and "fitToScreen(animated: false)" in canvas)
-check("布局锁定重算 fit", "if fitLocked {" in canvas and "scroll.minimumZoomScale" in canvas)
+check("进编辑 fit 全图", "handleOverlayTransition" in canvas and "forceFit()" in canvas)
+check("布局锁定重算 fit", "fitLocked" in canvas and "pendingFit" in canvas and "scroll.minimumZoomScale" in canvas)
 check("双指下限回 fit 重新锁定", "fitLocked = ratio <= 1.02" in canvas)
 check("覆盖层不抢双指", "allTouches" in canvas)
-check("回调异步不重入", "notifyZoomRatio" in canvas and "DispatchQueue.main.async { cb(ratio) }" in canvas)
+check("回调异步不重入", "notifyZoomRatio" in canvas and "self.epoch == e" in canvas)
 check("先换图再缩放过渡", canvas.index("c.setImage(image, resetZoom: true)") < canvas.index("c.handleOverlayTransition"))
 # 4 中心零点滑杆
 check("中心零点滑杆", "CenterZeroSlider" in view and "abs(thumbX - zeroX)" in view)

@@ -28,7 +28,7 @@ check('上传保留', 'uploader.uploadYf4(' in lut)
 check('写入测试保留', '写入测试（可逆）' in lut)
 code = '\n'.join(ln.split('//')[0] for ln in all_swift.splitlines())
 check('无 DelCstPicCtrl/0x90CE', 'DelCstPicCtrl' not in code and '0x90CE' not in code)
-check('版本1.0.59/build57双处', 'MARKETING_VERSION: 1.0.59' in yml and 'CURRENT_PROJECT_VERSION: 60' in yml
-      and '<string>1.0.59</string>' in plist and '<string>60</string>' in plist)
+check('版本1.0.60/build57双处', 'MARKETING_VERSION: 1.0.60' in yml and 'CURRENT_PROJECT_VERSION: 61' in yml
+      and '<string>1.0.60</string>' in plist and '<string>61</string>' in plist)
 print(f"\n{len(fails)} failures")
 raise SystemExit(1 if fails else 0)

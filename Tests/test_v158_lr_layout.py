@@ -1,4 +1,4 @@
-"""v1.0.59: 调色页 Lightroom 式布局（面板不浮盖照片）。"""
+"""v1.0.60: 调色页 Lightroom 式布局（面板不浮盖照片）。"""
 import pathlib, plistlib, sys
 root = pathlib.Path(__file__).resolve().parent.parent
 view = (root/"Z30Control/Views/Grade/ColorGradeView.swift").read_text()
@@ -9,8 +9,8 @@ fails=[]
 def check(name, cond):
     print(("PASS " if cond else "FAIL ")+name)
     if not cond: fails.append(name)
-check("版本 1.0.59/59", plist["CFBundleShortVersionString"]=="1.0.59" and plist["CFBundleVersion"]=="60")
-check("project.yml 一致", "MARKETING_VERSION: 1.0.59" in yml and "CURRENT_PROJECT_VERSION: 60" in yml)
+check("版本 1.0.60/61", plist["CFBundleShortVersionString"]=="1.0.60" and plist["CFBundleVersion"]=="61")
+check("project.yml 一致", "MARKETING_VERSION: 1.0.60" in yml and "CURRENT_PROJECT_VERSION: 61" in yml)
 check("LR流式布局无浮盖", "GeometryReader { geo in" in view and "toolPanel(height: geo.size.height * 0.35)" in view
       and "面板浮在上下" not in view and "330" not in view)
 check("工具条顺序裁剪打头调节", view.index('case crop = "裁剪"') < view.index('case basic = "调节"')
@@ -25,7 +25,7 @@ check("滑杆数值大字右对齐", "size: 15, weight: .bold, design: .monospac
 check("多图胶片单图不占位", "if photos.count > 1 { photoStrip }" in view)
 check("单击纯看图全屏", "else {\n                // 单击照片纯看图" in view and "onTapChrome" in canvas)
 check("适应屏幕图标按钮", "arrow.up.left.and.arrow.down.right" in view and ".padding(.bottom, 10)" in view)
-check("进出裁剪局部缩放不回归", "handleOverlayTransition" in canvas and "savedZoomRatio" in canvas and "wasFit" in canvas)
+check("进出裁剪局部缩放不回归", "handleOverlayTransition" in canvas and "savedZoomRatio" in canvas and "forceFit()" in canvas and "overlayKind" in canvas)
 check("无手势提示文字", "双指缩放 · 双击放大" not in view)
 check("功能保留", all(x in view for x in ["localPanel","cropPanel","lutPanel","presetsPanel","hslPanel",
       "curvesPanel","wheelsPanel","detailPanel","effectsPanel","colorPanel","basicPanel",

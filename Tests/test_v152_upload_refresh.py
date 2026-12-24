@@ -25,8 +25,8 @@ check("上传finish只执行一次", "finishedOnce" in uploader and "abortThenFi
 check("isUploading出口复位", uploader.count("self.isUploading = false") >= 5)
 
 plist = plistlib.loads((root / "Z30Control/Info.plist").read_bytes())
-check("版本 1.0.59/55", plist["CFBundleShortVersionString"] == "1.0.59" and plist["CFBundleVersion"] == "60")
+check("版本 1.0.60/61", plist["CFBundleShortVersionString"] == "1.0.60" and plist["CFBundleVersion"] == "61")
 yml = (root / "project.yml").read_text()
-check("project.yml 版本一致", "MARKETING_VERSION: 1.0.59" in yml and "CURRENT_PROJECT_VERSION: 60" in yml)
+check("project.yml 版本一致", "MARKETING_VERSION: 1.0.60" in yml and "CURRENT_PROJECT_VERSION: 61" in yml)
 check("无 DelCstPicCtrl", "DelCstPicCtrl" not in src + reader + uploader)
 sys.exit(1 if fails else 0)

@@ -95,7 +95,16 @@ struct GradePhotoCanvas: UIViewRepresentable {
                 c.setImage(image, resetZoom: false)
             }
         }
-        c.handleOverlayTransition(editing: editing)
+        // v1.0.60：按 overlay 种类（none/mask/crop）判切换，不再只看
+        // editing 布尔——局部<->裁剪互切时 wasEditing 已是 true，旧代码
+        // 直接 return 不重 fit，放大状态被带进裁剪且回不去。
+        let kind: String
+        switch overlayMode {
+        case .none: kind = "none"
+        case .mask: kind = "mask"
+        case .crop: kind = "crop"
+        }
+        c.handleOverlayTransition(kind: kind)
         if c.lastResetZoomToken != resetZoomToken {
             c.lastResetZoomToken = resetZoomToken
             c.fitToScreen(animated: true)
@@ -111,18 +120,29 @@ struct GradePhotoCanvas: UIViewRepresentable {
         weak var overlay: GradeOverlayView!
         weak var longPress: UILongPressGestureRecognizer?
         var currentPhotoID: UUID?
-        private var fittedForSize: CGSize = .zero
         private var imageSize: CGSize = .zero
-        private var lastFitScale: CGFloat = 0
-        private var wasEditing = false
-        /// v1.0.59：fit 锁定。处于适应状态时，图片切换（裁后图<->全图）、
-        /// 照片区尺寸变化（流式布局面板开合）都强制按新 bounds+新图重算 fit，
-        /// 不再靠旧 lastFitScale 猜 wasFit（猜错就放大到局部回不去）。
-        /// 用户双指放大后解锁；进裁剪/局部、点适应按钮重新锁定。
+        /// v1.0.60 确定性缩放状态机（裁剪放大回不去第三次复发后重写）：
+        /// - epoch：每次强制 fit/进出编辑/双击放大都递增；异步 zoom 回调
+        ///   携带 epoch，过期回调直接丢弃，旧 zoom 不会被写回。
+        /// - pendingFit：bounds/image 尚无效时先记账，下一次有效 layout
+        ///   必须兑现，不靠时序碰运气。
+        /// - applyingLayout：自己改 zoom/inset/offset 时屏蔽 layout 回调
+        ///   重入（旧代码在 animated zoom 中途被 layoutIfNeeded 改 zoom，
+        ///   动画完成又把旧中心/偏移写回，适应按钮因此救不回来）。
+        /// - fitLocked 只在 bounds 尺寸或图片变化时由 layout 兑现 fit，
+        ///   不在每次 layout 强拉 zoom（否则和双指缩放打架）。
+        private var epoch = 0
+        private var pendingFit = true
+        private var applyingLayout = false
         private var fitLocked = true
+        private var lastFitBounds: CGSize = .zero
+        private var lastFitImageSize: CGSize = .zero
+        private var overlayKind = "none"
         private var savedZoomRatio: CGFloat = 1
         private var savedCenterNorm = CGPoint(x: 0.5, y: 0.5)
         var lastResetZoomToken = 0
+
+        private var isEditing: Bool { overlayKind != "none" }
 
         init(_ parent: GradePhotoCanvas) { self.parent = parent }
 
@@ -137,132 +157,160 @@ struct GradePhotoCanvas: UIViewRepresentable {
             imageView.frame = content.bounds
             overlay.frame = content.bounds
             scroll.contentSize = image.size
-            updateZoomLimits()
-            // v1.0.56 修裁剪变大：旧图处于适应状态时，新图（裁后图<->全图、
-            // 高清重渲染）必须重新适应，不能按旧显示尺寸等比换算成放大。
-            let wasFit = fitLocked
-            if resetZoom { fitLocked = true }
-            if resetZoom || oldSize == .zero || scroll.bounds == .zero || wasFit || wasEditing {
-                fitLocked = true
-                fittedForSize = .zero
-                layoutIfNeeded(forceFit: true)
+            // 换图（裁后图<->全图、高清重渲染）：编辑中或适应状态一律
+            // 记账强制 fit，由 applyFit 按当前 bounds+新图同步兑现；
+            // bounds 尚无效时 pendingFit 留到下一次有效 layout。
+            if resetZoom || oldSize == .zero || fitLocked || isEditing {
+                forceFit()
             } else if oldSize != image.size, oldSize.width > 0 {
-                // 高清重渲染/裁剪后尺寸变了：等比换算缩放与偏移，画面位置不跳
+                // 非编辑且已放大时高清重渲染：等比换算，画面位置不跳
+                updateZoomLimits()
                 let ratio = oldSize.width / image.size.width
                 let newZoom = min(max(oldZoom * ratio, scroll.minimumZoomScale), scroll.maximumZoomScale)
+                applyingLayout = true
                 scroll.zoomScale = newZoom
-                scroll.contentOffset = CGPoint(x: oldOffset.x * (newZoom / max(oldZoom, 0.0001)),
-                                               y: oldOffset.y * (newZoom / max(oldZoom, 0.0001)))
-                centerContent()
+                scroll.contentInset = GradeFitMath.inset(bounds: scroll.bounds.size,
+                                                         imageSize: imageSize, zoom: newZoom)
+                scroll.contentOffset = GradeFitMath.clampedOffset(
+                    CGPoint(x: oldOffset.x * (newZoom / max(oldZoom, 0.0001)),
+                            y: oldOffset.y * (newZoom / max(oldZoom, 0.0001))),
+                    bounds: scroll.bounds.size, imageSize: imageSize,
+                    zoom: newZoom, inset: scroll.contentInset)
+                applyingLayout = false
             }
             overlay.setNeedsDisplay()
         }
 
         private func updateZoomLimits() {
             guard let scroll = scroll, imageSize.width > 0, scroll.bounds.width > 0 else { return }
-            let fit = min(scroll.bounds.width / imageSize.width,
-                          scroll.bounds.height / imageSize.height)
+            let fit = GradeFitMath.fitScale(bounds: scroll.bounds.size, imageSize: imageSize)
             scroll.minimumZoomScale = fit
-            lastFitScale = fit
             // 100% = 1 图像像素对 1 屏幕像素；上限再放宽一倍看细节
             scroll.maximumZoomScale = max(fit * 10, 2.0 / UIScreen.main.scale)
         }
 
-        func layoutIfNeeded(forceFit: Bool = false) {
-            guard let scroll = scroll, imageSize.width > 0, scroll.bounds.width > 0 else { return }
-            // 先用旧适应比例判断是否处于适应状态，再更新 limits；
-            // 否则面板开合改变 bounds 后误判为已放大，图片溢出回不来。
-            updateZoomLimits()
-            if forceFit { fitLocked = true }
-            if fitLocked {
-                // 锁定期间每次布局都按当前 bounds 重算 fit（下限即 fit，
-                // 双指缩到最小正好全图可见），偏移归中。
-                fittedForSize = scroll.bounds.size
-                if abs(scroll.zoomScale - scroll.minimumZoomScale) > scroll.minimumZoomScale * 0.001 {
-                    scroll.zoomScale = scroll.minimumZoomScale
-                }
-                centerContent()
-                scroll.contentOffset = CGPoint(x: -scroll.contentInset.left,
-                                               y: -scroll.contentInset.top)
-            } else if fittedForSize != scroll.bounds.size {
-                fittedForSize = scroll.bounds.size
-                centerContent()
-            }
-        }
-
-        private func centerContent() {
-            guard let scroll = scroll else { return }
-            let w = imageSize.width * scroll.zoomScale
-            let h = imageSize.height * scroll.zoomScale
-            let insetX = max(0, (scroll.bounds.width - w) / 2)
-            let insetY = max(0, (scroll.bounds.height - h) / 2)
-            scroll.contentInset = UIEdgeInsets(top: insetY, left: insetX, bottom: insetY, right: insetX)
-        }
-
-        func fitToScreen(animated: Bool) {
-            guard let scroll = scroll, imageSize.width > 0, scroll.bounds.width > 0 else { return }
+        /// 唯一强制 fit 入口：递增 epoch 作废旧异步回调，同步（非动画）
+        /// 把 zoom/minZoom/inset/offset 一次写到 fit 状态。进裁剪/局部、
+        /// 适应按钮、换图都走这里，不存在第二条路径。
+        func forceFit() {
+            epoch += 1
             fitLocked = true
-            updateZoomLimits()
-            fittedForSize = scroll.bounds.size
-            if animated {
-                scroll.setZoomScale(scroll.minimumZoomScale, animated: true)
-            } else {
-                scroll.zoomScale = scroll.minimumZoomScale
-            }
-            centerContent()
-            scroll.contentOffset = CGPoint(x: -scroll.contentInset.left, y: -scroll.contentInset.top)
+            pendingFit = true
+            applyFit()
             notifyZoomRatio(1)
         }
 
-        /// 进裁剪/局部：保存当前缩放并适应全屏看全图；离开：恢复之前缩放或适应。
-        func handleOverlayTransition(editing: Bool) {
-            guard editing != wasEditing else { return }
-            if editing {
-                if let scroll = scroll, scroll.minimumZoomScale > 0, imageSize.width > 0 {
+        /// 兑现 pendingFit。bounds/image 无效时保留记账，等 layout 再来。
+        private func applyFit() {
+            guard let scroll = scroll, imageSize.width > 0, imageSize.height > 0,
+                  scroll.bounds.width > 0, scroll.bounds.height > 0 else { return }
+            let fit = GradeFitMath.fitScale(bounds: scroll.bounds.size, imageSize: imageSize)
+            let inset = GradeFitMath.inset(bounds: scroll.bounds.size, imageSize: imageSize, zoom: fit)
+            applyingLayout = true
+            scroll.minimumZoomScale = fit
+            scroll.maximumZoomScale = max(fit * 10, 2.0 / UIScreen.main.scale)
+            scroll.zoomScale = fit
+            scroll.contentInset = inset
+            scroll.contentOffset = CGPoint(x: -inset.left, y: -inset.top)
+            applyingLayout = false
+            pendingFit = false
+            lastFitBounds = scroll.bounds.size
+            lastFitImageSize = imageSize
+        }
+
+        func layoutIfNeeded() {
+            guard !applyingLayout, let scroll = scroll,
+                  imageSize.width > 0, scroll.bounds.width > 0 else { return }
+            if pendingFit {
+                applyFit()
+            } else if fitLocked,
+                      lastFitBounds != scroll.bounds.size || lastFitImageSize != imageSize {
+                // 面板开合改变照片区尺寸：按新 bounds 重新 fit 全图
+                pendingFit = true
+                applyFit()
+            } else if !fitLocked {
+                updateZoomLimits()
+                applyingLayout = true
+                scroll.contentInset = GradeFitMath.inset(bounds: scroll.bounds.size,
+                                                         imageSize: imageSize, zoom: scroll.zoomScale)
+                applyingLayout = false
+            }
+        }
+
+        func fitToScreen(animated: Bool) {
+            // 不再用 animated zoom：动画中途 layout 回调改 zoom/offset、
+            // 动画完成写回旧中心，是适应按钮救不回来的时序根源之一。
+            forceFit()
+        }
+
+        /// 按种类切换：none->mask/crop 保存缩放并强制 fit 全图；
+        /// mask<->crop 互切同样强制 fit（旧布尔判切换漏掉这条）；
+        /// mask/crop->none 确定性恢复进编辑前缩放或 fit。
+        func handleOverlayTransition(kind: String) {
+            guard kind != overlayKind else { return }
+            let old = overlayKind
+            overlayKind = kind
+            if kind != "none" {
+                if old == "none", let scroll = scroll,
+                   scroll.minimumZoomScale > 0, imageSize.width > 0 {
                     savedZoomRatio = scroll.zoomScale / scroll.minimumZoomScale
                     let cx = (scroll.contentOffset.x + scroll.bounds.width / 2) / max(scroll.zoomScale, 0.0001)
                     let cy = (scroll.contentOffset.y + scroll.bounds.height / 2) / max(scroll.zoomScale, 0.0001)
                     savedCenterNorm = CGPoint(x: cx / imageSize.width, y: cy / imageSize.height)
                 }
-                wasEditing = true
-                fitToScreen(animated: false)
+                forceFit()
             } else {
-                wasEditing = false
+                epoch += 1
                 guard let scroll = scroll, imageSize.width > 0, scroll.bounds.width > 0,
                       savedZoomRatio > 1.05 else {
-                    fitToScreen(animated: false)
+                    forceFit()
                     return
                 }
                 fitLocked = false
+                pendingFit = false
                 updateZoomLimits()
                 let target = min(max(scroll.minimumZoomScale * savedZoomRatio,
                                      scroll.minimumZoomScale), scroll.maximumZoomScale)
+                let inset = GradeFitMath.inset(bounds: scroll.bounds.size,
+                                               imageSize: imageSize, zoom: target)
+                applyingLayout = true
                 scroll.zoomScale = target
-                centerContent()
-                let cx = savedCenterNorm.x * imageSize.width * target
-                let cy = savedCenterNorm.y * imageSize.height * target
-                scroll.contentOffset = CGPoint(x: cx - scroll.bounds.width / 2,
-                                               y: cy - scroll.bounds.height / 2)
+                scroll.contentInset = inset
+                scroll.contentOffset = GradeFitMath.clampedOffset(
+                    CGPoint(x: savedCenterNorm.x * imageSize.width * target - scroll.bounds.width / 2,
+                            y: savedCenterNorm.y * imageSize.height * target - scroll.bounds.height / 2),
+                    bounds: scroll.bounds.size, imageSize: imageSize, zoom: target, inset: inset)
+                applyingLayout = false
                 notifyZoomRatio(Double(savedZoomRatio))
             }
         }
 
-        /// 回调异步派发：updateUIView/layout 期间同步改 SwiftUI @State
-        /// 会触发重入更新（进裁剪灰屏的嫌疑之一）。
+        /// 回调异步派发并带 epoch：过期回调（进裁剪前排队的放大比例等）
+        /// 直接丢弃，避免触发高清重渲染换图后把旧 zoom 写回。
         func notifyZoomRatio(_ ratio: Double) {
             let cb = parent.onZoomRatio
-            DispatchQueue.main.async { cb(ratio) }
+            let e = epoch
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.epoch == e else { return }
+                cb(ratio)
+            }
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { content }
 
-        func scrollViewDidZoom(_ scrollView: UIScrollView) { centerContent() }
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            guard !applyingLayout, imageSize.width > 0 else { return }
+            applyingLayout = true
+            scrollView.contentInset = GradeFitMath.inset(bounds: scrollView.bounds.size,
+                                                         imageSize: imageSize, zoom: scrollView.zoomScale)
+            applyingLayout = false
+        }
 
         func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            epoch += 1
             let ratio = Double(scale / max(scrollView.minimumZoomScale, 0.0001))
             fitLocked = ratio <= 1.02
-            if fitLocked { layoutIfNeeded(forceFit: true) }
-            parent.onZoomRatio(ratio)
+            if fitLocked { forceFit() } else { notifyZoomRatio(ratio) }
         }
 
         @objc func singleTapped(_ gesture: UITapGestureRecognizer) {
@@ -272,11 +320,11 @@ struct GradePhotoCanvas: UIViewRepresentable {
         @objc func doubleTapped(_ gesture: UITapGestureRecognizer) {
             guard let scroll = scroll, imageSize.width > 0 else { return }
             if scroll.zoomScale > scroll.minimumZoomScale * 1.1 {
-                fitLocked = true
-                scroll.setZoomScale(scroll.minimumZoomScale, animated: true)
-                parent.onZoomRatio(1)
+                forceFit()
             } else {
+                epoch += 1
                 fitLocked = false
+                pendingFit = false
                 let target = min(scroll.maximumZoomScale,
                                  max(1.0 / UIScreen.main.scale, scroll.minimumZoomScale * 3))
                 let point = gesture.location(in: content)
@@ -284,7 +332,7 @@ struct GradePhotoCanvas: UIViewRepresentable {
                 let h = scroll.bounds.height / target
                 scroll.zoom(to: CGRect(x: point.x - w / 2, y: point.y - h / 2, width: w, height: h),
                             animated: true)
-                parent.onZoomRatio(Double(target / max(scroll.minimumZoomScale, 0.0001)))
+                notifyZoomRatio(Double(target / max(scroll.minimumZoomScale, 0.0001)))
             }
         }
 
@@ -295,6 +343,31 @@ struct GradePhotoCanvas: UIViewRepresentable {
             default: break
             }
         }
+    }
+}
+
+/// v1.0.60：fit/居中/偏移钳制的纯函数，Coordinator 所有缩放写入都经这里，
+/// 不变量由 Tests/test_v160_crop_fit.py 对同一公式断言：
+/// fit 后图完整落在 bounds 内、offset=-inset 时图居中、minZoom=fit。
+enum GradeFitMath {
+    static func fitScale(bounds: CGSize, imageSize: CGSize) -> CGFloat {
+        guard bounds.width > 0, bounds.height > 0,
+              imageSize.width > 0, imageSize.height > 0 else { return 1 }
+        return min(bounds.width / imageSize.width, bounds.height / imageSize.height)
+    }
+
+    static func inset(bounds: CGSize, imageSize: CGSize, zoom: CGFloat) -> UIEdgeInsets {
+        let x = max(0, (bounds.width - imageSize.width * zoom) / 2)
+        let y = max(0, (bounds.height - imageSize.height * zoom) / 2)
+        return UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+    }
+
+    static func clampedOffset(_ offset: CGPoint, bounds: CGSize, imageSize: CGSize,
+                              zoom: CGFloat, inset: UIEdgeInsets) -> CGPoint {
+        let maxX = max(-inset.left, imageSize.width * zoom - bounds.width + inset.right)
+        let maxY = max(-inset.top, imageSize.height * zoom - bounds.height + inset.bottom)
+        return CGPoint(x: min(max(offset.x, -inset.left), maxX),
+                       y: min(max(offset.y, -inset.top), maxY))
     }
 }
 
