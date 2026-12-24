@@ -74,11 +74,11 @@ def run():
     print("== 版本与部署目标 ==")
     check("deploymentTarget 降到 14.0",
           'deploymentTarget: "14.0"' in yml)
-    check("版本 1.0.57 / build 58（两处一致，v1.0.30 起由 test_v130_presets 再验一遍）",
-          "MARKETING_VERSION: 1.0.57" in yml
-          and "CURRENT_PROJECT_VERSION: 58" in yml
-          and "<string>1.0.57</string>" in plist
-          and "<string>58</string>" in plist)
+    check("版本 1.0.58 / build 59（两处一致，v1.0.30 起由 test_v130_presets 再验一遍）",
+          "MARKETING_VERSION: 1.0.58" in yml
+          and "CURRENT_PROJECT_VERSION: 59" in yml
+          and "<string>1.0.58</string>" in plist
+          and "<string>59</string>" in plist)
 
     print("== iOS 15+ API 全清掉或加兜底 ==")
     check("没有 confirmationDialog 调用",

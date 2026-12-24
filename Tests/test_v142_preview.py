@@ -35,7 +35,7 @@ icon=os.path.join(ROOT,'Z30Control/Resources/Assets.xcassets/AppIcon.appiconset/
 data=open(icon,'rb').read()
 w,h=struct.unpack('>II',data[16:24])
 check('图标1024x1024', (w,h)==(1024,1024))
-check('版本1.0.57/build 57双处','MARKETING_VERSION: 1.0.57' in yml and 'CURRENT_PROJECT_VERSION: 58' in yml and '<string>1.0.57</string>' in plist and '<string>58</string>' in plist)
+check('版本1.0.58/build 59双处','MARKETING_VERSION: 1.0.58' in yml and 'CURRENT_PROJECT_VERSION: 59' in yml and '<string>1.0.58</string>' in plist and '<string>59</string>' in plist)
 check('project.yml无info块',not any(ln.strip().startswith('info:') for ln in yml.splitlines() if not ln.strip().startswith('#')))
 print(f"\n{len(fails)} failures")
 raise SystemExit(1 if fails else 0)

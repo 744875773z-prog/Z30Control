@@ -20,9 +20,9 @@ check("旧编辑器文件已删", not (root / "Z30Control/Views/Gallery/PhotoEdi
 check("PHPicker 多选导入", "PHPickerViewController" in view and "selectionLimit = 0" in view
       and "config.filter = .images" in view)
 check("选择器 UIKit 直呈带重试", "topViewController()" in view and "attempt(retries: 6)" in view)
-check("九工具组齐全", all(x in view for x in ["基础", "色彩", "HSL", "曲线", "色轮",
+check("九工具组齐全", all(x in view for x in ["调节", "色彩", "HSL", "曲线", "色轮",
                                              "细节", "效果", "LUT", "预设"]))
-check("基础六项曝光±5EV", "range: -5...5" in view and all(
+check("调节六项曝光±5EV", "range: -5...5" in view and all(
     x in view for x in ["对比度", "高光", "阴影", "白色", "黑色"]))
 check("色彩真实K色温", "temperatureK" in eng and "2500...10000" in view and "kelvinRGB" in eng)
 check("HSL八色羽化烘cube", "hslCenters" in eng and "hueWeight" in eng and "33" in eng)
@@ -50,8 +50,8 @@ check("RAW解码阶段曝光白平衡", "CIRAWFilter" in eng and "neutralTempera
 check("PhotoCraft出处注释", "PhotoCraft" in eng and "MIT OR Apache-2.0" in eng)
 check("iOS14无Canvas", "Canvas {" not in view)
 plist = plistlib.loads((root / "Z30Control/Info.plist").read_bytes())
-check("版本 1.0.57/55", plist["CFBundleShortVersionString"] == "1.0.57" and plist["CFBundleVersion"] == "58")
+check("版本 1.0.58/55", plist["CFBundleShortVersionString"] == "1.0.58" and plist["CFBundleVersion"] == "59")
 yml = read("project.yml")
-check("project.yml 版本一致", "MARKETING_VERSION: 1.0.57" in yml and "CURRENT_PROJECT_VERSION: 58" in yml)
+check("project.yml 版本一致", "MARKETING_VERSION: 1.0.58" in yml and "CURRENT_PROJECT_VERSION: 59" in yml)
 check("无 DelCstPicCtrl", "DelCstPicCtrl" not in eng + view)
 sys.exit(1 if fails else 0)

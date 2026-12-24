@@ -45,13 +45,13 @@ struct GradePhoto: Identifiable {
 }
 
 private enum GradeTool: String, CaseIterable {
-    case basic = "基础"
+    case crop = "裁剪"
+    case basic = "调节"
     case color = "色彩"
     case hsl = "HSL"
     case curves = "曲线"
     case wheels = "色轮"
     case local = "局部"
-    case crop = "裁剪"
     case detail = "细节"
     case effects = "效果"
     case lut = "LUT"
@@ -136,24 +136,23 @@ public struct ColorGradeView: View {
                     headerBar
                     emptyState
                 }
-            } else {
-                // 苹果图库式：照片铺满，面板浮在上下，单击照片收放
-                ZStack(alignment: .top) {
-                    photoArea
-                    if chromeVisible {
-                        VStack(spacing: 0) {
-                            headerBar
-                                .background(NikonTheme.bgPure.opacity(0.88))
-                            Spacer()
-                            VStack(spacing: 0) {
-                                if photos.count > 1 { photoStrip }
-                                if !panelCollapsed { toolPanel }
-                                toolBar
-                            }
-                            .background(NikonTheme.surfaceCard.opacity(0.96))
+            } else if chromeVisible {
+                // v1.0.58 Lightroom 式：顶栏/照片/胶片/面板/工具条全在流内，
+                // 面板展开照片让位缩小（完整可见），收起照片变大，绝不浮盖。
+                GeometryReader { geo in
+                    VStack(spacing: 0) {
+                        headerBar
+                        photoArea
+                        if photos.count > 1 { photoStrip }
+                        if !panelCollapsed {
+                            toolPanel(height: geo.size.height * 0.35)
                         }
+                        toolBar
                     }
                 }
+            } else {
+                // 单击照片纯看图：全屏，再点一下恢复
+                photoArea
             }
         }
         .background(NikonTheme.bgPure.ignoresSafeArea())
@@ -198,7 +197,7 @@ public struct ColorGradeView: View {
     private var headerBar: some View {
         HStack(spacing: 8) {
             Text("调色")
-                .font(.system(size: 22, weight: .black))
+                .font(.system(size: photos.isEmpty ? 22 : 18, weight: .black))
                 .foregroundColor(NikonTheme.textPrimary)
             Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
                 .font(.system(size: 11, weight: .semibold))
@@ -210,15 +209,29 @@ public struct ColorGradeView: View {
                 headerButton(icon: "arrow.counterclockwise", enabled: true) {
                     pushUndo(); mutateRecipe { $0 = GradeRecipe() }
                 }
+                // 按住看原图（LR 对比），松手恢复
+                Image(systemName: "eye")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(showOriginal ? .white : NikonTheme.accentBlue)
+                    .frame(width: 36, height: 36)
+                    .background(showOriginal ? NikonTheme.accentBlue : NikonTheme.accentBlueLight)
+                    .cornerRadius(10)
+                    .gesture(DragGesture(minimumDistance: 0)
+                        .onChanged { _ in showOriginal = true }
+                        .onEnded { _ in showOriginal = false })
+                HistogramView(histogram: histogram)
+                    .frame(width: 84, height: 34)
+                    .background(Color.black.opacity(0.85))
+                    .cornerRadius(8)
             }
             Button(action: { importFromLibrary() }) {
                 HStack(spacing: 4) {
                     Image(systemName: "plus")
-                    Text("导入")
+                    if photos.isEmpty { Text("导入") }
                 }
                 .font(.system(size: 14, weight: .bold))
                 .foregroundColor(.white)
-                .padding(.horizontal, 14).padding(.vertical, 8)
+                .padding(.horizontal, photos.isEmpty ? 14 : 10).padding(.vertical, 8)
                 .background(NikonTheme.accentBlue).cornerRadius(10)
             }
             if !photos.isEmpty {
@@ -233,7 +246,7 @@ public struct ColorGradeView: View {
                 .disabled(busyText != nil)
             }
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 14)
         .padding(.top, 8)
         .padding(.bottom, 10)
     }
@@ -335,11 +348,7 @@ public struct ColorGradeView: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if chromeVisible {
-                VStack(alignment: .trailing, spacing: 4) {
-                    HistogramView(histogram: histogram)
-                        .frame(width: 96, height: 40)
-                        .background(Color.black.opacity(0.55))
-                        .cornerRadius(8)
+                VStack {
                     HStack(spacing: 6) {
                         if histogram.clipShadowPct > 0.05 {
                             clipBadge(text: "暗部溢出 \(String(format: "%.1f", histogram.clipShadowPct))%",
@@ -349,10 +358,12 @@ public struct ColorGradeView: View {
                             clipBadge(text: "高光溢出 \(String(format: "%.1f", histogram.clipHighlightPct))%",
                                       color: .red)
                         }
+                        Spacer()
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8)
+                    Spacer()
                 }
-                .padding(.top, 64)
-                .padding(.trailing, 10)
                 VStack {
                     Spacer()
                     HStack {
@@ -380,7 +391,7 @@ public struct ColorGradeView: View {
                         }
                     }
                     .padding(.horizontal, 10)
-                    .padding(.bottom, panelCollapsed ? 76 : 330)
+                    .padding(.bottom, 10)
                 }
             }
         }
@@ -408,7 +419,7 @@ public struct ColorGradeView: View {
                                 Rectangle().fill(NikonTheme.bgSubtle)
                             }
                         }
-                        .frame(width: 52, height: 52)
+                        .frame(width: 44, height: 44)
                         .clipped().cornerRadius(8)
                         .overlay(RoundedRectangle(cornerRadius: 8)
                             .stroke(photo.id == selectedID ? NikonTheme.accentBlue : Color.clear, lineWidth: 2.5))
@@ -418,7 +429,7 @@ public struct ColorGradeView: View {
                     Image(systemName: "plus")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundColor(NikonTheme.accentBlue)
-                        .frame(width: 52, height: 52)
+                        .frame(width: 44, height: 44)
                         .background(NikonTheme.accentBlueLight).cornerRadius(8)
                 }
                 if photos.count > 1 {
@@ -426,7 +437,7 @@ public struct ColorGradeView: View {
                         Text("全部导出")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundColor(NikonTheme.accentBlue)
-                            .padding(.horizontal, 12).frame(height: 52)
+                            .padding(.horizontal, 12).frame(height: 44)
                             .background(NikonTheme.accentBlueLight).cornerRadius(8)
                     }
                     .disabled(busyText != nil)
@@ -439,8 +450,25 @@ public struct ColorGradeView: View {
 
     // MARK: 工具区
 
-    private var toolPanel: some View {
-        ScrollView(showsIndicators: false) {
+    private func toolPanel(height: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(tool.rawValue)
+                    .font(.system(size: 15, weight: .black))
+                    .foregroundColor(NikonTheme.textPrimary)
+                Spacer()
+                Button(action: {
+                    withAnimation(.easeInOut(duration: 0.25)) { panelCollapsed = true }
+                }) {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(NikonTheme.accentBlue)
+                        .frame(width: 36, height: 28)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 8)
+            ScrollView(showsIndicators: false) {
             VStack(spacing: 14) {
                 switch tool {
                 case .basic: basicPanel
@@ -458,8 +486,11 @@ public struct ColorGradeView: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
+            }
         }
-        .frame(height: 248)
+        .frame(height: height)
+        .background(NikonTheme.surfaceCard)
+        .overlay(Rectangle().frame(height: 1).foregroundColor(NikonTheme.borderDim), alignment: .top)
     }
 
     private var toolBar: some View {
@@ -470,8 +501,14 @@ public struct ColorGradeView: View {
                         Button(action: {
                             NikonTheme.triggerHaptic(style: .light)
                             let old = tool
-                            tool = item
-                            panelCollapsed = false
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                if item == tool && !panelCollapsed {
+                                    panelCollapsed = true
+                                } else {
+                                    tool = item
+                                    panelCollapsed = false
+                                }
+                            }
                             if old == .crop || item == .crop {
                                 originalPreview = nil
                                 scheduleRender()
@@ -503,6 +540,7 @@ public struct ColorGradeView: View {
             }
         }
         .padding(.vertical, 4)
+        .background(NikonTheme.surfaceCard)
         .overlay(Rectangle().frame(height: 1).foregroundColor(NikonTheme.borderDim), alignment: .top)
     }
 
@@ -1056,7 +1094,7 @@ public struct ColorGradeView: View {
                            format: String = "%+.0f", resetValue: Double = 0) -> some View {
         HStack(spacing: 10) {
             Text(title)
-                .font(.system(size: 13, weight: .bold))
+                .font(.system(size: 14, weight: .bold))
                 .foregroundColor(NikonTheme.textPrimary)
                 .frame(width: 62, alignment: .leading)
             Slider(value: value, in: range, onEditingChanged: { editing in
@@ -1064,9 +1102,9 @@ public struct ColorGradeView: View {
             })
             .accentColor(NikonTheme.accentBlue)
             Text(String(format: format, value.wrappedValue))
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundColor(NikonTheme.textSecondary)
-                .frame(width: 66, alignment: .trailing)
+                .font(.system(size: 15, weight: .bold, design: .monospaced))
+                .foregroundColor(NikonTheme.textPrimary)
+                .frame(width: 72, alignment: .trailing)
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
                     pushUndo()

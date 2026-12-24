@@ -10,10 +10,10 @@ def check(name, cond):
     print(("PASS " if cond else "FAIL ") + name)
     if not cond: fails.append(name)
 
-check("照片铺满+面板浮层+单击收放", "GradePhotoCanvas" in view and "chromeVisible" in view
+check("照片区+单击收放纯看图", "GradePhotoCanvas" in view and "chromeVisible" in view
       and "onTapChrome" in canvas)
 check("面板可收起", "panelCollapsed" in view and "chevron.down" in view)
-check("直方图小浮层", "width: 96, height: 40" in view)
+check("直方图顶栏小图", "width: 84, height: 34" in view)
 check("双指缩放平移 UIScrollView", "UIScrollView" in canvas and "viewForZooming" in canvas
       and "minimumZoomScale" in canvas and "maximumZoomScale" in canvas)
 check("双击适应/100%", "doubleTapped" in canvas and "1.0 / UIScreen.main.scale" in canvas)
@@ -47,8 +47,8 @@ check("预设含蒙版裁剪", "var masks" in eng and "var crop" in eng)
 check("工具栏横滑11组", "ScrollView(.horizontal" in view and "GradeTool.allCases" in view)
 check("iOS14无Canvas", "Canvas {" not in view + canvas)
 plist = plistlib.loads((root / "Z30Control/Info.plist").read_bytes())
-check("版本 1.0.57/56", plist["CFBundleShortVersionString"] == "1.0.57" and plist["CFBundleVersion"] == "58")
+check("版本 1.0.58/59", plist["CFBundleShortVersionString"] == "1.0.58" and plist["CFBundleVersion"] == "59")
 yml = read("project.yml")
-check("project.yml 版本一致", "MARKETING_VERSION: 1.0.57" in yml and "CURRENT_PROJECT_VERSION: 58" in yml)
+check("project.yml 版本一致", "MARKETING_VERSION: 1.0.58" in yml and "CURRENT_PROJECT_VERSION: 59" in yml)
 check("无 DelCstPicCtrl", "DelCstPicCtrl" not in eng + view + canvas)
 sys.exit(1 if fails else 0)

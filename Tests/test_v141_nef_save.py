@@ -28,7 +28,7 @@ Nikon Z30，系统相册能存、能显示 Z30 的 NEF。
 4. JPEG 保存路径不变；批量保存对 NEF 计成功。
 5. 详情页不再留“NEF 无法写入相册”的旧说法。
 6. 拍完存滤镜版不动（NEF 仍不支持滤镜版，那是另一回事）。
-7. 版本 1.0.57 / build 58 两处一致；iOS 14 护栏。
+7. 版本 1.0.58 / build 59 两处一致；iOS 14 护栏。
 """
 
 import os
@@ -123,9 +123,9 @@ check("NEF 仍不支持滤镜版（另一回事，这版不动）",
       "notJPEG" in FCS)
 
 # ---------------------------------------------------------------- 7. 版本 + iOS 14 护栏
-check("版本 1.0.57 / build 58 两处一致",
-      "MARKETING_VERSION: 1.0.57" in YML and "CURRENT_PROJECT_VERSION: 58" in YML and
-      "<string>1.0.57</string>" in PLIST and "<string>58</string>" in PLIST)
+check("版本 1.0.58 / build 59 两处一致",
+      "MARKETING_VERSION: 1.0.58" in YML and "CURRENT_PROJECT_VERSION: 59" in YML and
+      "<string>1.0.58</string>" in PLIST and "<string>59</string>" in PLIST)
 for banned in ["onTapGesture", "Button(role:", ".tint(", ".background(_:in:",
                 "ultraThinMaterial", ".coordinateSpace(.named"]:
     check("服务文件无 iOS 15+ API：%s" % banned, banned not in SYNC)
