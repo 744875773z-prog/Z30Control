@@ -14,10 +14,34 @@ import PhotosUI
 import UniformTypeIdentifiers
 
 struct GradePhoto: Identifiable {
-    let id = UUID()
-    var source: ColorGradeEngine.Source
+    let id: UUID
+    let filename: String
+    var fileURL: URL?
+    private var fallbackData: Data?
     var thumb: UIImage?
     var recipe = GradeRecipe()
+
+    init(filename: String, data: Data, id: UUID = UUID()) {
+        self.id = id
+        self.filename = filename
+        if let url = ColorGradeEngine.saveTempSource(data: data, id: id, filename: filename) {
+            self.fileURL = url
+            self.fallbackData = nil
+        } else {
+            self.fileURL = nil
+            self.fallbackData = data
+        }
+    }
+
+    func makeSource() -> ColorGradeEngine.Source? {
+        if let url = fileURL, let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
+            return ColorGradeEngine.Source(id: id, filename: filename, data: data)
+        }
+        if let data = fallbackData {
+            return ColorGradeEngine.Source(id: id, filename: filename, data: data)
+        }
+        return nil
+    }
 }
 
 private enum GradeTool: String, CaseIterable {
@@ -79,6 +103,7 @@ public struct ColorGradeView: View {
     @State private var undoStack: [GradeRecipe] = []
     @State private var redoStack: [GradeRecipe] = []
     @State private var renderToken = 0
+    @State private var renderTokenBox = RenderTokenBox()
     @State private var hslColor = 0
     @State private var curveChannel = 0 // 0 RGB 1 R 2 G 3 B
     @State private var wheelTarget = 0  // 0 阴影 1 中间调 2 高光
@@ -94,6 +119,7 @@ public struct ColorGradeView: View {
     @State private var brushErase = false
     @State private var hiResPreview = false
     @State private var resetZoomToken = 0
+    @State private var showExportSheet = false
     private static let renderQueue = DispatchQueue(label: "grade.render", qos: .userInitiated)
 
     public init() {}
@@ -145,6 +171,26 @@ public struct ColorGradeView: View {
             Alert(title: Text("调色"), message: Text(item.text),
                   dismissButton: .default(Text("知道了")))
         }
+        .actionSheet(isPresented: $showExportSheet) {
+            var buttons: [ActionSheet.Button] = [
+                .default(Text("当前张 · 原尺寸 (100% 质量)")) {
+                    exportCurrent(maxDimension: nil, quality: 1.0)
+                },
+                .default(Text("当前张 · 原尺寸 (92% 均衡体积)")) {
+                    exportCurrent(maxDimension: nil, quality: 0.92)
+                },
+                .default(Text("当前张 · 长边 2048px (社交分享)")) {
+                    exportCurrent(maxDimension: 2048, quality: 0.92)
+                }
+            ]
+            if photos.count > 1 {
+                buttons.append(.default(Text("全部 \(photos.count) 张 · 原尺寸 (92%)")) {
+                    exportPhotos(photos, maxDimension: nil, quality: 0.92)
+                })
+            }
+            buttons.append(.cancel(Text("取消")))
+            return ActionSheet(title: Text("导出成片到相册"), message: Text("原图不会被修改，均保留拍摄参数"), buttons: buttons)
+        }
     }
 
     // MARK: 顶栏
@@ -176,7 +222,7 @@ public struct ColorGradeView: View {
                 .background(NikonTheme.accentBlue).cornerRadius(10)
             }
             if !photos.isEmpty {
-                Button(action: { exportCurrent() }) {
+                Button(action: { showExportSheet = true }) {
                     Text(busyText == nil ? "导出" : "导出中…")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(.white)
@@ -1133,14 +1179,21 @@ public struct ColorGradeView: View {
             undoStack.append(start)
             if undoStack.count > 50 { undoStack.removeFirst() }
             redoStack.removeAll()
+            persistCurrentRecipe()
         }
         dragStartRecipe = nil
+    }
+
+    private func persistCurrentRecipe() {
+        guard let idx = selectedIndex else { return }
+        ColorGradeEngine.shared.saveLastRecipe(photos[idx].recipe, for: photos[idx].filename)
     }
 
     private func undo() {
         guard let prev = undoStack.popLast(), let idx = selectedIndex else { return }
         redoStack.append(photos[idx].recipe)
         photos[idx].recipe = prev
+        persistCurrentRecipe()
         scheduleRender()
     }
 
@@ -1148,6 +1201,7 @@ public struct ColorGradeView: View {
         guard let next = redoStack.popLast(), let idx = selectedIndex else { return }
         undoStack.append(photos[idx].recipe)
         photos[idx].recipe = next
+        persistCurrentRecipe()
         scheduleRender()
     }
 
@@ -1167,8 +1221,10 @@ public struct ColorGradeView: View {
         guard let idx = selectedIndex else { return }
         renderToken += 1
         let token = renderToken
-        let source = photos[idx].source
-        var recipe = photos[idx].recipe
+        let tokenBox = renderTokenBox
+        tokenBox.set(token)
+        let photo = photos[idx]
+        var recipe = photo.recipe
         // 裁剪工具里显示未裁全图（保留旋转/翻转/拉直），框画在上面
         if tool == .crop {
             recipe.crop.x = 0; recipe.crop.y = 0; recipe.crop.w = 1; recipe.crop.h = 1
@@ -1178,19 +1234,18 @@ public struct ColorGradeView: View {
         // 放大看细节时渲染更高清（真实像素，不是拉伸模糊）
         let maxDim = hiResPreview ? previewMaxDimension * 2 : previewMaxDimension
         let needOriginal = originalPreview == nil
-        // v1.0.56 性能：串行渲染队列 + 过期帧开工前跳过，拖滑杆不再
-        // 并发渲染一堆注定被丢弃的帧抢 CPU/GPU。
+        // v1.0.56 性能：串行渲染队列 + 过期帧开工前跳过（通过线程安全 tokenBox，
+        // 避免后台队列 DispatchQueue.main.sync 回主线程等待）。
         Self.renderQueue.async {
-            var stale = false
-            DispatchQueue.main.sync { stale = token != renderToken }
-            if stale { return }
+            if tokenBox.get() != token { return }
+            guard let source = photo.makeSource() else { return }
             let rendered = ColorGradeEngine.shared.render(source: source, recipe: recipe, maxDimension: maxDim)
             let original = needOriginal
                 ? ColorGradeEngine.shared.render(source: source, recipe: originalRecipe, maxDimension: maxDim)
                 : nil
             let hist = rendered.map { ColorGradeEngine.shared.histogram(of: $0) }
             DispatchQueue.main.async {
-                guard token == renderToken else { return }
+                guard tokenBox.get() == token else { return }
                 if let rendered = rendered { preview = rendered }
                 if let original = original { originalPreview = original }
                 if let hist = hist { histogram = hist }
@@ -1207,7 +1262,10 @@ public struct ColorGradeView: View {
     }
 
     private func addPhoto(filename: String, data: Data) {
-        var photo = GradePhoto(source: ColorGradeEngine.Source(filename: filename, data: data))
+        var photo = GradePhoto(filename: filename, data: data)
+        if let saved = ColorGradeEngine.shared.loadLastRecipe(for: filename) {
+            photo.recipe = saved
+        }
         photo.thumb = ImageProcessingService.decodeImage(data: data, filename: filename, maxDimension: 160)
         photos.append(photo)
         select(photo.id)
@@ -1242,7 +1300,10 @@ public struct ColorGradeView: View {
                     return
                 }
                 for (filename, data) in loaded {
-                    var photo = GradePhoto(source: ColorGradeEngine.Source(filename: filename, data: data))
+                    var photo = GradePhoto(filename: filename, data: data)
+                    if let saved = ColorGradeEngine.shared.loadLastRecipe(for: filename) {
+                        photo.recipe = saved
+                    }
                     photo.thumb = ImageProcessingService.decodeImage(data: data, filename: filename, maxDimension: 160)
                     photos.append(photo)
                 }
@@ -1306,16 +1367,16 @@ public struct ColorGradeView: View {
         scheduleRender()
     }
 
-    private func exportCurrent() {
+    private func exportCurrent(maxDimension: CGFloat? = nil, quality: CGFloat = 1.0) {
         guard let idx = selectedIndex else { return }
-        exportPhotos([photos[idx]])
+        exportPhotos([photos[idx]], maxDimension: maxDimension, quality: quality)
     }
 
     private func exportAll() {
-        exportPhotos(photos)
+        exportPhotos(photos, maxDimension: nil, quality: 1.0)
     }
 
-    private func exportPhotos(_ list: [GradePhoto]) {
+    private func exportPhotos(_ list: [GradePhoto], maxDimension: CGFloat? = nil, quality: CGFloat = 1.0) {
         guard busyText == nil, !list.isEmpty else { return }
         busyText = "正在导出 0/\(list.count)…"
         DispatchQueue.global(qos: .userInitiated).async {
@@ -1324,8 +1385,12 @@ public struct ColorGradeView: View {
             let semaphore = DispatchSemaphore(value: 0)
             for photo in list {
               autoreleasepool {
-                if let jpeg = ColorGradeEngine.shared.exportJPEG(source: photo.source, recipe: photo.recipe) {
-                    let base = (photo.source.filename as NSString).deletingPathExtension
+                if let source = photo.makeSource(),
+                   let jpeg = ColorGradeEngine.shared.exportJPEG(
+                    source: source, recipe: photo.recipe,
+                    maxDimension: maxDimension, quality: quality
+                   ) {
+                    let base = (photo.filename as NSString).deletingPathExtension
                     MediaSyncService.shared.saveImageDataToPhotos(jpeg, filename: base + "_graded.jpg") { ok in
                         if ok { done += 1 } else { failed += 1 }
                         semaphore.signal()
@@ -1338,10 +1403,11 @@ public struct ColorGradeView: View {
                 let finished = done + failed
                 DispatchQueue.main.async { busyText = "正在导出 \(finished)/\(list.count)…" }
             }
+            let sizeHint = maxDimension == nil ? "原尺寸" : "长边 \(Int(maxDimension!))px"
             DispatchQueue.main.async {
                 busyText = nil
                 message = failed == 0
-                    ? "已导出 \(done) 张到相册，原尺寸、保留拍摄参数，原图没动。"
+                    ? "已导出 \(done) 张到相册（\(sizeHint)、质量 \(Int(quality * 100))%），保留拍摄参数，原图没动。"
                     : "导出 \(done) 张，失败 \(failed) 张（内存或相册权限问题）。"
             }
         }
@@ -1668,5 +1734,23 @@ private final class GradeDocumentPickerPresenter: NSObject, UIDocumentPickerDele
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         finish(nil, nil)
+    }
+}
+
+/// 线程安全渲染令牌容器，避免后台 renderQueue 使用 DispatchQueue.main.sync 回主线程查询。
+private final class RenderTokenBox {
+    private let lock = NSLock()
+    private var value: Int = 0
+
+    func set(_ newValue: Int) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+
+    func get() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
     }
 }

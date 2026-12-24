@@ -1,4 +1,4 @@
-"""v1.0.56: 全量调色标签（PhotoCraft 算法思路）+ 图库旧编辑入口撤掉。"""
+"""v1.0.57: 全量调色标签（PhotoCraft 算法思路）+ 图库旧编辑入口撤掉。"""
 import pathlib, plistlib, sys, os
 root = pathlib.Path(__file__).resolve().parent.parent
 def read(rel): return (root / rel).read_text()
@@ -44,14 +44,14 @@ check("滑杆拖动实时渲染", "onEditingChanged" in view and "scheduleRender
 check("预设自存批量套用删除", "GradePresets.json" in eng and "applyCurrentToAll" in view
       and "deletePreset" in view)
 check("导出原尺寸保EXIF", "exportJPEG" in eng and "CGImageSourceCopyPropertiesAtIndex" in eng
-      and "maxDimension: nil" in eng)
+      and "maxDimension: CGFloat? = nil" in eng)
 check("RAW解码阶段曝光白平衡", "CIRAWFilter" in eng and "neutralTemperature" in eng
       and "rawAdjusted" in eng)
 check("PhotoCraft出处注释", "PhotoCraft" in eng and "MIT OR Apache-2.0" in eng)
 check("iOS14无Canvas", "Canvas {" not in view)
 plist = plistlib.loads((root / "Z30Control/Info.plist").read_bytes())
-check("版本 1.0.56/55", plist["CFBundleShortVersionString"] == "1.0.56" and plist["CFBundleVersion"] == "57")
+check("版本 1.0.57/55", plist["CFBundleShortVersionString"] == "1.0.57" and plist["CFBundleVersion"] == "58")
 yml = read("project.yml")
-check("project.yml 版本一致", "MARKETING_VERSION: 1.0.56" in yml and "CURRENT_PROJECT_VERSION: 57" in yml)
+check("project.yml 版本一致", "MARKETING_VERSION: 1.0.57" in yml and "CURRENT_PROJECT_VERSION: 58" in yml)
 check("无 DelCstPicCtrl", "DelCstPicCtrl" not in eng + view)
 sys.exit(1 if fails else 0)

@@ -11,7 +11,7 @@ import UIKit
 public struct CameraGalleryView: View {
     @ObservedObject var syncService = MediaSyncService.shared
     @ObservedObject var connectionService = CameraConnectionService.shared
-    @State private var isGridView = false
+    @State private var isGridView = true
     @State private var selectedFilterType = "全部"
     @State private var selectedItemForDetail: CameraMediaItem?
     // v1.0.18：图库多选——选图后批量保存到相册 / 批量分享（速传删了，图库是唯一入口）

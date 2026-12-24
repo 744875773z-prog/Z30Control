@@ -158,9 +158,9 @@ check("仍无 0x90CE 删槽代码",
 # ---------------------------------------------------------------- 5. 版本 + iOS 14 护栏
 YML = read("project.yml")
 PLIST = read("Z30Control/Info.plist")
-check("版本 1.0.56 / build 57 两处一致",
-      "MARKETING_VERSION: 1.0.56" in YML and "CURRENT_PROJECT_VERSION: 57" in YML and
-      "<string>1.0.56</string>" in PLIST and "<string>57</string>" in PLIST)
+check("版本 1.0.57 / build 58 两处一致",
+      "MARKETING_VERSION: 1.0.57" in YML and "CURRENT_PROJECT_VERSION: 58" in YML and
+      "<string>1.0.57</string>" in PLIST and "<string>58</string>" in PLIST)
 check("部署目标还是 14.0", 'deploymentTarget: "14.0"' in YML)
 for rel in ("Z30Control/Models/PictCtrlPresets.swift",
             "Z30Control/Views/Control/PictCtrlView.swift"):

@@ -22,6 +22,13 @@ public struct ControlDashboardView: View {
     // v1.0.8：连接向导入口。向导页（选 USB/Wi-Fi/相机热点、扫局域网、手动输 IP）
     // 之前在代码里存在，但全 App 没有任何按钮能打开它，用户根本找不到 Wi-Fi 选择。
     @State private var showingConnectionWizard = false
+    @State private var showingSettingsSheet = false
+    // v1.0.57：轻量倒计时/间隔拍摄
+    @State private var intervalSeconds: Int = 5
+    @State private var timerCountdown: Int = 0
+    @State private var isIntervalRunning: Bool = false
+    @State private var intervalShotCount: Int = 0
+    @State private var shootTimer: Timer? = nil
     
     public init(cameraState: CameraState, onSwitchToLiveView: (() -> Void)? = nil) {
         self.cameraState = cameraState
@@ -40,13 +47,17 @@ public struct ControlDashboardView: View {
                 // 3. 相机设备卡片 (对齐网页版 .camera-card)
                 cameraDeviceCardSection
                 
-                // 4. 核心蓝色检测大按钮 (对齐网页版 科技蔚蓝按钮)
-                startDetectButtonSection
-                
-                // 5. 连接成功后：展示用户要求的机身内存与电量卡片
+                // 4. 未连接时突出核心蓝色检测大按钮；已连接时收起让位给实时状态与快捷拍摄
+                if !isDeviceConnected {
+                    startDetectButtonSection
+                }
+
+                // 5. 连接成功后：展示实时曝光参数总览、机身内存与电量卡片、倒计时/间隔拍摄
                 if isDeviceConnected {
+                    liveExposureSummaryCard
                     hardwareStorageAndBatteryCards
                         .transition(.move(edge: .top).combined(with: .opacity))
+                    intervalShutterCard
                 }
                 
                 Spacer(minLength: 110) // 预留底部导航栏
@@ -64,6 +75,12 @@ public struct ControlDashboardView: View {
         }
         .sheet(isPresented: $showingConnectionWizard) {
             ConnectionWizardView()
+        }
+        .sheet(isPresented: $showingSettingsSheet) {
+            SettingsSheetView()
+        }
+        .onDisappear {
+            stopIntervalShooter()
         }
     }
     
@@ -117,6 +134,19 @@ public struct ControlDashboardView: View {
                     .background(NikonTheme.accentBlue)
                     .cornerRadius(8)
                     .shadow(color: NikonTheme.accentBlue.opacity(0.3), radius: 4, x: 0, y: 2)
+            }
+
+            // 设置与诊断入口
+            Button(action: {
+                NikonTheme.triggerHaptic(style: .light)
+                showingSettingsSheet = true
+            }) {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(NikonTheme.accentBlue)
+                    .frame(width: 34, height: 34)
+                    .background(NikonTheme.accentBlueLight)
+                    .cornerRadius(8)
             }
 
             // 右侧刷新小方块按钮
@@ -270,6 +300,147 @@ public struct ControlDashboardView: View {
         }
     }
     
+    // MARK: - 5A. 已连接实时曝光参数总览卡片
+    private var liveExposureSummaryCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                HStack(spacing: 6) {
+                    Image(systemName: "dial.min.fill")
+                        .foregroundColor(NikonTheme.accentBlue)
+                    Text("实时参数")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(NikonTheme.textPrimary)
+                }
+                Spacer()
+                Text(cameraState.exposureMode.rawValue)
+                    .font(.system(size: 11, weight: .bold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(NikonTheme.accentBlueLight)
+                    .foregroundColor(NikonTheme.accentBlue)
+                    .cornerRadius(6)
+            }
+            HStack(spacing: 8) {
+                summaryMetricCell(label: "快门", value: cameraState.shutterSpeed)
+                summaryMetricCell(label: "光圈", value: cameraState.aperture)
+                summaryMetricCell(label: "ISO", value: cameraState.isoActual)
+                summaryMetricCell(label: "白平衡", value: cameraState.whiteBalance.rawValue)
+            }
+        }
+        .padding(16)
+        .background(NikonTheme.surfaceCard)
+        .cornerRadius(18)
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(NikonTheme.borderDim, lineWidth: 1.5))
+        .shadow(color: Color.black.opacity(0.03), radius: 10, x: 0, y: 3)
+    }
+
+    private func summaryMetricCell(label: String, value: String) -> some View {
+        VStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(NikonTheme.textTertiary)
+            Text(value)
+                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                .foregroundColor(NikonTheme.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(NikonTheme.bgSubtle)
+        .cornerRadius(10)
+    }
+
+    // MARK: - 5B. 倒计时 / 间隔连拍工具卡片
+    private var intervalShutterCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                HStack(spacing: 6) {
+                    Image(systemName: "timer")
+                        .foregroundColor(NikonTheme.accentBlue)
+                    Text("间隔 / 定时拍摄")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(NikonTheme.textPrimary)
+                }
+                Spacer()
+                if isIntervalRunning {
+                    Text("已拍 \(intervalShotCount) 张 · \(timerCountdown)s")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(NikonTheme.readyGreen)
+                }
+            }
+            HStack(spacing: 8) {
+                ForEach([3, 5, 10], id: \.self) { sec in
+                    Button(action: {
+                        NikonTheme.triggerHaptic(style: .light)
+                        intervalSeconds = sec
+                    }) {
+                        Text("\(sec)s")
+                            .font(.system(size: 13, weight: .bold, design: .monospaced))
+                            .foregroundColor(intervalSeconds == sec ? .white : NikonTheme.textPrimary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 36)
+                            .background(intervalSeconds == sec ? NikonTheme.accentBlue : NikonTheme.bgSubtle)
+                            .cornerRadius(10)
+                    }
+                    .disabled(isIntervalRunning)
+                }
+                Button(action: {
+                    NikonTheme.triggerHaptic(style: .medium)
+                    if isIntervalRunning {
+                        stopIntervalShooter()
+                    } else {
+                        startIntervalShooter()
+                    }
+                }) {
+                    Text(isIntervalRunning ? "停止" : "开始")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 72, height: 36)
+                        .background(isIntervalRunning ? Color.red : NikonTheme.readyGreen)
+                        .cornerRadius(10)
+                }
+            }
+        }
+        .padding(16)
+        .background(NikonTheme.surfaceCard)
+        .cornerRadius(18)
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(NikonTheme.borderDim, lineWidth: 1.5))
+        .shadow(color: Color.black.opacity(0.03), radius: 10, x: 0, y: 3)
+    }
+
+    private func startIntervalShooter() {
+        stopIntervalShooter()
+        isIntervalRunning = true
+        intervalShotCount = 0
+        timerCountdown = intervalSeconds
+        shootTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+            guard isIntervalRunning else { return }
+            if timerCountdown > 1 {
+                timerCountdown -= 1
+            } else {
+                triggerRealShutter()
+                intervalShotCount += 1
+                timerCountdown = intervalSeconds
+            }
+        }
+    }
+
+    private func stopIntervalShooter() {
+        shootTimer?.invalidate()
+        shootTimer = nil
+        isIntervalRunning = false
+        timerCountdown = 0
+    }
+
+    private func triggerRealShutter() {
+        if usbCamera.isUsbConnected {
+            usbCamera.capturePhoto { _, _ in }
+        } else if connectionService.isConnected {
+            connectionService.client.initiateCapture { _ in }
+        }
+    }
+
     // MARK: - 5. 已连接机身核心硬件状态卡片 (只显示用户要求的内存与电量)
     private var hardwareStorageAndBatteryCards: some View {
         VStack(spacing: 12) {

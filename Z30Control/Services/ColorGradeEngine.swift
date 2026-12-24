@@ -247,14 +247,19 @@ public final class GradeInbox: ObservableObject {
 public final class ColorGradeEngine {
     public static let shared = ColorGradeEngine()
 
+    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private let context: CIContext
     private let cubeSize = 33
     private var cubeCache: [String: Data] = [:]
+    private var cubeCacheOrder: [String] = []
+    private let maxCubeCacheEntries = 16
     private var lutCubeCache: [String: (size: Int, data: Data)] = [:]
+    private var rawBaseCacheKey: String = ""
+    private var rawBaseCacheImage: CIImage?
     private let lock = NSLock()
 
     private init() {
-        let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+        let srgb = Self.sRGBColorSpace
         context = CIContext(options: [
             .workingColorSpace: srgb,
             .outputColorSpace: srgb,
@@ -284,12 +289,29 @@ public final class ColorGradeEngine {
         var image: CIImage?
         var rawAdjusted = false
         if source.isRAW {
-            if #available(iOS 15.0, *), let raw = CIRAWFilter(imageData: source.data, options: nil) {
-                raw.exposure = Float(recipe.exposure)
-                raw.neutralTemperature = Float(recipe.temperatureK)
-                raw.neutralTint = Float(recipe.tint)
-                image = raw.outputImage
-                rawAdjusted = image != nil
+            if #available(iOS 15.0, *) {
+                let rawKey = "\(source.id.uuidString)-\(String(format: "%.3f", recipe.exposure))-\(Int(recipe.temperatureK.rounded()))-\(String(format: "%.1f", recipe.tint))"
+                lock.lock()
+                if rawKey == rawBaseCacheKey, let cached = rawBaseCacheImage {
+                    lock.unlock()
+                    image = cached
+                    rawAdjusted = true
+                } else {
+                    lock.unlock()
+                    if let raw = CIRAWFilter(imageData: source.data, options: nil) {
+                        raw.exposure = Float(recipe.exposure)
+                        raw.neutralTemperature = Float(recipe.temperatureK)
+                        raw.neutralTint = Float(recipe.tint)
+                        if let out = raw.outputImage {
+                            image = out
+                            rawAdjusted = true
+                            lock.lock()
+                            rawBaseCacheKey = rawKey
+                            rawBaseCacheImage = out
+                            lock.unlock()
+                        }
+                    }
+                }
             }
             if image == nil {
                 // iOS 14 / 不支持的 RAW：退回内嵌预览
@@ -334,14 +356,14 @@ public final class ColorGradeEngine {
         ci = ci.applyingFilter("CIColorCubeWithColorSpace", parameters: [
             "inputCubeDimension": cubeSize,
             "inputCubeData": cube,
-            "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB)!
+            "inputColorSpace": Self.sRGBColorSpace
         ])
         // 2) LUT 套用 + 强度
         if recipe.hasLUT, recipe.lutStrength > 0, let lut = lutCube(recipe: recipe) {
             let lutApplied = ci.applyingFilter("CIColorCubeWithColorSpace", parameters: [
                 "inputCubeDimension": lut.size,
                 "inputCubeData": lut.data,
-                "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB)!
+                "inputColorSpace": Self.sRGBColorSpace
             ]).cropped(to: ci.extent)
             if recipe.lutStrength >= 99.5 {
                 ci = lutApplied
@@ -444,12 +466,24 @@ public final class ColorGradeEngine {
             ci = ci.transformed(by: t)
         }
         if crop.straighten != 0 {
+            let origW = ci.extent.width
+            let origH = ci.extent.height
             let angle = crop.straighten * Double.pi / 180
+            let absA = abs(angle)
             let c = CGPoint(x: ci.extent.midX, y: ci.extent.midY)
+            // 拉直后自动按最大内接矩形裁剪，避免四角出现黑边/空角
+            let sinA = abs(sin(absA))
+            let cosA = abs(cos(absA))
+            let inscribeScale = max(
+                (origW * cosA + origH * sinA) / max(1, origW),
+                (origW * sinA + origH * cosA) / max(1, origH)
+            )
             let t = CGAffineTransform(translationX: c.x, y: c.y)
                 .rotated(by: CGFloat(angle))
+                .scaledBy(x: CGFloat(inscribeScale), y: CGFloat(inscribeScale))
                 .translatedBy(x: -c.x, y: -c.y)
-            ci = ci.transformed(by: t)
+            let origRect = ci.extent
+            ci = ci.transformed(by: t).cropped(to: origRect)
         }
         // 归一化原点后按 rect 裁（rect 左上原点，CI 左下原点要翻 y）
         ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.minX, y: -ci.extent.minY))
@@ -476,7 +510,7 @@ public final class ColorGradeEngine {
         var adjusted = image.applyingFilter("CIColorCubeWithColorSpace", parameters: [
             "inputCubeDimension": cubeSize,
             "inputCubeData": cube,
-            "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB)!
+            "inputColorSpace": Self.sRGBColorSpace
         ]).cropped(to: extent)
         let w = extent.width
         if mask.clarity != 0 {
@@ -589,6 +623,8 @@ public final class ColorGradeEngine {
     }
 
     /// Bayer 4x4 有序抖动 ±½ 级，防 LUT 导出色带（PhotoCraft 颜色查找抖动思路）。
+    /// 注意：先通过 CIColorMatrix 将 pattern 居中到 [-0.5/255, +0.5/255] 再相加，
+    /// 避免旧实现先 +0.5 再整体 brightness -0.5 导致高光提前裁切。
     private func applyBayerDither(_ image: CIImage) -> CIImage {
         let bayer: [Float] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
         var bytes = [UInt8]()
@@ -598,25 +634,23 @@ public final class ColorGradeEngine {
         }
         let pattern = CIImage(bitmapData: Data(bytes), bytesPerRow: 16,
                               size: CGSize(width: 4, height: 4), format: .RGBA8,
-                              colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
-        let tiled = pattern.applyingFilter("CIAffineTile", parameters: [
+                              colorSpace: Self.sRGBColorSpace)
+        let centered = pattern.applyingFilter("CIColorMatrix", parameters: [
+            "inputBiasVector": CIVector(x: -128.0 / 255.0, y: -128.0 / 255.0, z: -128.0 / 255.0, w: 0)
+        ])
+        let tiled = centered.applyingFilter("CIAffineTile", parameters: [
             "inputTransform": NSValue(cgAffineTransform: .identity)
         ]).cropped(to: image.extent)
-        // out = in + (pattern - 0.5)：先加法合成，再亮度 -0.5
-        let added = tiled.applyingFilter("CIAdditionCompositing", parameters: [
+        return tiled.applyingFilter("CIAdditionCompositing", parameters: [
             kCIInputBackgroundImageKey: image
-        ]).cropped(to: image.extent)
-        return added.applyingFilter("CIColorControls", parameters: [
-            kCIInputBrightnessKey: -0.5,
-            kCIInputContrastKey: 1.0,
-            kCIInputSaturationKey: 1.0
         ]).cropped(to: image.extent)
     }
 
-    // MARK: 导出（原尺寸 + 保留 EXIF）
+    // MARK: 导出（默认原尺寸 + 保留 EXIF；支持可选尺寸与质量）
 
-    public func exportJPEG(source: Source, recipe: GradeRecipe) -> Data? {
-        guard let cg = renderCGImage(source: source, recipe: recipe, maxDimension: nil, forExport: true) else {
+    public func exportJPEG(source: Source, recipe: GradeRecipe,
+                           maxDimension: CGFloat? = nil, quality: CGFloat = 1.0) -> Data? {
+        guard let cg = renderCGImage(source: source, recipe: recipe, maxDimension: maxDimension, forExport: true) else {
             return nil
         }
         var props: [CFString: Any] = [:]
@@ -630,16 +664,95 @@ public final class ColorGradeEngine {
             tiff[kCGImagePropertyTIFFOrientation] = 1
             props[kCGImagePropertyTIFFDictionary] = tiff
         }
-        props[kCGImageDestinationLossyCompressionQuality] = 1.0
+        let q = min(max(quality, 0.5), 1.0)
+        props[kCGImageDestinationLossyCompressionQuality] = q
         let out = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else {
-            return UIImage(cgImage: cg).jpegData(compressionQuality: 1.0)
+            return UIImage(cgImage: cg).jpegData(compressionQuality: q)
         }
         CGImageDestinationAddImage(dest, cg, props as CFDictionary)
         guard CGImageDestinationFinalize(dest) else {
-            return UIImage(cgImage: cg).jpegData(compressionQuality: 1.0)
+            return UIImage(cgImage: cg).jpegData(compressionQuality: q)
         }
         return out as Data
+    }
+
+    // MARK: - 临时原图落盘与缓存管理（防多图 OOM）
+
+    public static var tempCacheDirectory: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("GradeTemp", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    public static func saveTempSource(data: Data, id: UUID, filename: String) -> URL? {
+        let ext = (filename as NSString).pathExtension
+        let safeName = ext.isEmpty ? id.uuidString : "\(id.uuidString).\(ext)"
+        let url = tempCacheDirectory.appendingPathComponent(safeName)
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    public static func tempCacheSizeBytes() -> Int64 {
+        let dir = tempCacheDirectory
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var total: Int64 = 0
+        for url in files {
+            if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                total += Int64(size)
+            }
+        }
+        return total
+    }
+
+    public func clearAllCaches() {
+        lock.lock()
+        cubeCache.removeAll()
+        cubeCacheOrder.removeAll()
+        lutCubeCache.removeAll()
+        rawBaseCacheKey = ""
+        rawBaseCacheImage = nil
+        lock.unlock()
+        let dir = Self.tempCacheDirectory
+        if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+            for url in files { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    // MARK: - 配方自动持久化（按文件名记忆上次调色）
+
+    private static let savedRecipesKey = "z30.gradeRecipes.v1"
+
+    public func saveLastRecipe(_ recipe: GradeRecipe, for filename: String) {
+        let key = filename.lowercased()
+        guard !key.isEmpty else { return }
+        var map = (UserDefaults.standard.dictionary(forKey: Self.savedRecipesKey) as? [String: Data]) ?? [:]
+        if let encoded = try? JSONEncoder().encode(recipe) {
+            map[key] = encoded
+            // 最多记忆最近 100 张，防止 UserDefaults 膨胀
+            if map.count > 100, let dropKey = map.keys.first {
+                map.removeValue(forKey: dropKey)
+            }
+            UserDefaults.standard.set(map, forKey: Self.savedRecipesKey)
+        }
+    }
+
+    public func loadLastRecipe(for filename: String) -> GradeRecipe? {
+        let key = filename.lowercased()
+        guard !key.isEmpty,
+              let map = UserDefaults.standard.dictionary(forKey: Self.savedRecipesKey) as? [String: Data],
+              let data = map[key] else { return nil }
+        return try? JSONDecoder().decode(GradeRecipe.self, from: data)
     }
 
     // MARK: 直方图
@@ -769,11 +882,24 @@ public final class ColorGradeEngine {
         let keyData = (try? JSONEncoder().encode(pointwise)) ?? Data()
         let key = "\(skipExposureWB)-\(keyData.base64EncodedString())"
         lock.lock()
-        if let data = cubeCache[key] { lock.unlock(); return data }
+        if let data = cubeCache[key] {
+            if let idx = cubeCacheOrder.firstIndex(of: key) {
+                cubeCacheOrder.remove(at: idx)
+            }
+            cubeCacheOrder.append(key)
+            lock.unlock()
+            return data
+        }
         lock.unlock()
         let data = Self.bakeCube(recipe: recipe, size: cubeSize, skipExposureWB: skipExposureWB)
         lock.lock()
-        if cubeCache.count >= 8 { cubeCache.removeAll() }
+        if cubeCache[key] == nil {
+            while cubeCacheOrder.count >= maxCubeCacheEntries, let oldest = cubeCacheOrder.first {
+                cubeCacheOrder.removeFirst()
+                cubeCache.removeValue(forKey: oldest)
+            }
+            cubeCacheOrder.append(key)
+        }
         cubeCache[key] = data
         lock.unlock()
         return data

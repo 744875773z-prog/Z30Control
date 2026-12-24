@@ -69,13 +69,26 @@ public final class WonderLanternLutUploader: ObservableObject {
     @Published public private(set) var progressValue: Double = 0
     @Published public private(set) var statusText: String = ""
 
+    private let cancelLock = NSLock()
     private var cancelRequested = false
     private let workQueue = DispatchQueue(label: "com.z30control.wl-lut-upload", qos: .userInitiated)
 
     private init() {}
 
     public func cancel() {
-        cancelRequested = true
+        setCancelRequested(true)
+    }
+
+    private func setCancelRequested(_ value: Bool) {
+        cancelLock.lock()
+        cancelRequested = value
+        cancelLock.unlock()
+    }
+
+    private func isCancelRequested() -> Bool {
+        cancelLock.lock()
+        defer { cancelLock.unlock() }
+        return cancelRequested
     }
 
     // MARK: - CRC-32（支持内存 Data 与流式更新）
@@ -191,7 +204,7 @@ public final class WonderLanternLutUploader: ObservableObject {
             return
         }
 
-        cancelRequested = false
+        setCancelRequested(false)
         DispatchQueue.main.async {
             self.isUploading = true
             self.progressValue = 0
@@ -318,7 +331,7 @@ public final class WonderLanternLutUploader: ObservableObject {
                 // 2) 0x9FF3 WriteChunk(offset) 流式分块上传（峰值内存 512 KiB）
                 let startTime = CFAbsoluteTimeGetCurrent()
                 func sendNextChunk(offset: Int) {
-                    if self.cancelRequested {
+                    if self.isCancelRequested() {
                         abortThenFinish(WonderLanternUploadError.cancelled)
                         return
                     }
