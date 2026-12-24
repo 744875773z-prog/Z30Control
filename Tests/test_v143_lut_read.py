@@ -23,7 +23,7 @@ check('只认LUT/B槽位不认C','slotIndex(base, prefix: "LUT")' in lut and 'sl
 check('底部旧探针按钮已移除','直连探针（只读）' not in lut)
 code='\n'.join(ln.split('//')[0] for ln in (lut+media).splitlines())
 check('无 DelCstPicCtrl/0x90CE','DelCstPicCtrl' not in code and '0x90CE' not in code)
-check('版本1.0.58/build 59双处','MARKETING_VERSION: 1.0.58' in yml and 'CURRENT_PROJECT_VERSION: 59' in yml and '<string>1.0.58</string>' in plist and '<string>59</string>' in plist)
+check('版本1.0.59/build 60双处','MARKETING_VERSION: 1.0.59' in yml and 'CURRENT_PROJECT_VERSION: 60' in yml and '<string>1.0.59</string>' in plist and '<string>60</string>' in plist)
 check('project.yml无info块',not any(ln.strip().startswith('info:') for ln in yml.splitlines() if not ln.strip().startswith('#')))
 print(f"\n{len(fails)} failures")
 raise SystemExit(1 if fails else 0)

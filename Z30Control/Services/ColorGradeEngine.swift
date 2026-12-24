@@ -315,10 +315,10 @@ public final class ColorGradeEngine {
             }
             if image == nil {
                 // iOS 14 / 不支持的 RAW：退回内嵌预览
-                image = CIImage(data: source.data, options: [.applyOrientationProperty: true])
+                image = Self.orientedImage(data: source.data)
             }
         } else {
-            image = CIImage(data: source.data, options: [.applyOrientationProperty: true])
+            image = Self.orientedImage(data: source.data)
         }
         guard var ci = image else { return nil }
         // 归一化原点（方向变换后 extent 可能不在 0,0）
@@ -331,6 +331,25 @@ public final class ColorGradeEngine {
             }
         }
         return (ci, rawAdjusted)
+    }
+
+    /// v1.0.59 方向修复：不用 CIImage 的 applyOrientationProperty（部分
+    /// HEIC/JPEG 数据上不生效，横图被转 90° 显示），改为读 EXIF Orientation
+    /// 后手动 oriented(forExifOrientation:) 恰好应用一次；导出写 Orientation=1，
+    /// 不会二次旋转。CIRAWFilter 输出本身已带方向，不走这里。
+    static func exifOrientation(data: Data) -> Int32 {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let value = props[kCGImagePropertyOrientation] as? NSNumber else { return 1 }
+        let o = value.int32Value
+        return (1...8).contains(o) ? o : 1
+    }
+
+    static func orientedImage(data: Data) -> CIImage? {
+        guard let ci = CIImage(data: data) else { return nil }
+        let orientation = exifOrientation(data: data)
+        if orientation == 1 { return ci }
+        return ci.oriented(forExifOrientation: orientation)
     }
 
     // MARK: 渲染（预览/导出同一管线）

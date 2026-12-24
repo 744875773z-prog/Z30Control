@@ -32,7 +32,7 @@
 4. 渲染复用预览的烘焙函数，不抄一份；照片全分辨率、只编一次 JPEG。
 5. 保存走系统相册通道；失败有提示；不动卡里原片（无删除代码）。
 6. 下载渲染在后台队列，不冻取景；USB 下原图前后停/恢复取景。
-7. 版本 1.0.58 / build 59 两处一致；iOS 14 护栏。
+7. 版本 1.0.59 / build 60 两处一致；iOS 14 护栏。
 """
 
 import os
@@ -150,9 +150,9 @@ check("多拍排队：一次只跑一个请求，按快门顺序排队",
       and "active == nil" in SERVICE)
 
 # ---------------------------------------------------------------- 6. 版本 + iOS 14 护栏
-check("版本 1.0.58 / build 59 两处一致",
-      "MARKETING_VERSION: 1.0.58" in YML and "CURRENT_PROJECT_VERSION: 59" in YML and
-      "<string>1.0.58</string>" in PLIST and "<string>59</string>" in PLIST)
+check("版本 1.0.59 / build 60 两处一致",
+      "MARKETING_VERSION: 1.0.59" in YML and "CURRENT_PROJECT_VERSION: 60" in YML and
+      "<string>1.0.59</string>" in PLIST and "<string>60</string>" in PLIST)
 for banned in ["onTapGesture", "Button(role:", ".tint(", ".background(_:in:",
                 "ultraThinMaterial", ".coordinateSpace(.named"]:
     check("新服务无 iOS 15+ API：%s" % banned, banned not in SERVICE)

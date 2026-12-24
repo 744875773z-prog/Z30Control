@@ -13,6 +13,18 @@ import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
 
+/// v1.0.59：调色页深色主题（LR 式），只作用于调色页。
+private enum GradeDark {
+    static let bgPure = Color(red: 0.07, green: 0.07, blue: 0.08)
+    static let surfaceCard = Color(red: 0.13, green: 0.13, blue: 0.14)
+    static let bgSubtle = Color(red: 0.20, green: 0.20, blue: 0.22)
+    static let borderDim = Color.white.opacity(0.14)
+    static let textPrimary = Color.white
+    static let textSecondary = Color.white.opacity(0.72)
+    static let textTertiary = Color.white.opacity(0.5)
+    static let accentBlueLight = Color(red: 0.16, green: 0.28, blue: 0.45)
+}
+
 struct GradePhoto: Identifiable {
     let id: UUID
     let filename: String
@@ -155,7 +167,7 @@ public struct ColorGradeView: View {
                 photoArea
             }
         }
-        .background(NikonTheme.bgPure.ignoresSafeArea())
+        .background(GradeDark.bgPure.ignoresSafeArea())
         .onAppear {
             presets = ColorGradeEngine.shared.loadPresets()
             if builtinPresets.isEmpty {
@@ -195,13 +207,7 @@ public struct ColorGradeView: View {
     // MARK: 顶栏
 
     private var headerBar: some View {
-        HStack(spacing: 8) {
-            Text("调色")
-                .font(.system(size: photos.isEmpty ? 22 : 18, weight: .black))
-                .foregroundColor(NikonTheme.textPrimary)
-            Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(NikonTheme.textTertiary)
+        HStack(spacing: 6) {
             Spacer()
             if !photos.isEmpty {
                 headerButton(icon: "arrow.uturn.backward", enabled: !undoStack.isEmpty) { undo() }
@@ -214,7 +220,7 @@ public struct ColorGradeView: View {
                     .font(.system(size: 15, weight: .bold))
                     .foregroundColor(showOriginal ? .white : NikonTheme.accentBlue)
                     .frame(width: 36, height: 36)
-                    .background(showOriginal ? NikonTheme.accentBlue : NikonTheme.accentBlueLight)
+                    .background(showOriginal ? NikonTheme.accentBlue : GradeDark.accentBlueLight)
                     .cornerRadius(10)
                     .gesture(DragGesture(minimumDistance: 0)
                         .onChanged { _ in showOriginal = true }
@@ -238,26 +244,29 @@ public struct ColorGradeView: View {
                 Button(action: { showExportSheet = true }) {
                     Text(busyText == nil ? "导出" : "导出中…")
                         .font(.system(size: 14, weight: .bold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundColor(.white)
                         .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(busyText == nil ? NikonTheme.readyGreen : NikonTheme.textTertiary)
+                        .background(busyText == nil ? NikonTheme.readyGreen : GradeDark.textTertiary)
                         .cornerRadius(10)
                 }
                 .disabled(busyText != nil)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 10)
         .padding(.top, 8)
         .padding(.bottom, 10)
+        .background(GradeDark.bgPure)
     }
 
     private func headerButton(icon: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 15, weight: .bold))
-                .foregroundColor(enabled ? NikonTheme.accentBlue : NikonTheme.textTertiary.opacity(0.4))
+                .foregroundColor(enabled ? NikonTheme.accentBlue : GradeDark.textTertiary.opacity(0.4))
                 .frame(width: 36, height: 36)
-                .background(NikonTheme.accentBlueLight)
+                .background(GradeDark.accentBlueLight)
                 .cornerRadius(10)
         }
         .disabled(!enabled)
@@ -271,10 +280,10 @@ public struct ColorGradeView: View {
                 .foregroundColor(NikonTheme.accentBlue.opacity(0.45))
             Text("还没有照片")
                 .font(.system(size: 18, weight: .black))
-                .foregroundColor(NikonTheme.textPrimary)
+                .foregroundColor(GradeDark.textPrimary)
             Text("从手机相册选照片进来调色，可多选批量套用；\n相机图库里点照片的「调色」也能送进来。")
                 .font(.system(size: 13))
-                .foregroundColor(NikonTheme.textSecondary)
+                .foregroundColor(GradeDark.textSecondary)
                 .multilineTextAlignment(.center)
             Button(action: { importFromLibrary() }) {
                 HStack(spacing: 6) {
@@ -375,11 +384,11 @@ public struct ColorGradeView: View {
                                 .background(Color.black.opacity(0.5)).cornerRadius(6)
                         }
                         Button(action: { resetZoomToken += 1 }) {
-                            Text("适应屏幕")
-                                .font(.system(size: 11, weight: .bold))
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundColor(.white)
-                                .padding(.horizontal, 8).padding(.vertical, 4)
-                                .background(Color.black.opacity(0.5)).cornerRadius(6)
+                                .frame(width: 30, height: 30)
+                                .background(Color.black.opacity(0.45)).cornerRadius(8)
                         }
                         Spacer()
                         if let busyText = busyText {
@@ -416,7 +425,7 @@ public struct ColorGradeView: View {
                             if let thumb = photo.thumb {
                                 Image(uiImage: thumb).resizable().scaledToFill()
                             } else {
-                                Rectangle().fill(NikonTheme.bgSubtle)
+                                Rectangle().fill(GradeDark.bgSubtle)
                             }
                         }
                         .frame(width: 44, height: 44)
@@ -430,7 +439,7 @@ public struct ColorGradeView: View {
                         .font(.system(size: 18, weight: .bold))
                         .foregroundColor(NikonTheme.accentBlue)
                         .frame(width: 44, height: 44)
-                        .background(NikonTheme.accentBlueLight).cornerRadius(8)
+                        .background(GradeDark.accentBlueLight).cornerRadius(8)
                 }
                 if photos.count > 1 {
                     Button(action: { exportAll() }) {
@@ -438,7 +447,7 @@ public struct ColorGradeView: View {
                             .font(.system(size: 13, weight: .bold))
                             .foregroundColor(NikonTheme.accentBlue)
                             .padding(.horizontal, 12).frame(height: 44)
-                            .background(NikonTheme.accentBlueLight).cornerRadius(8)
+                            .background(GradeDark.accentBlueLight).cornerRadius(8)
                     }
                     .disabled(busyText != nil)
                 }
@@ -446,6 +455,7 @@ public struct ColorGradeView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
         }
+        .background(GradeDark.bgPure)
     }
 
     // MARK: 工具区
@@ -455,7 +465,7 @@ public struct ColorGradeView: View {
             HStack {
                 Text(tool.rawValue)
                     .font(.system(size: 15, weight: .black))
-                    .foregroundColor(NikonTheme.textPrimary)
+                    .foregroundColor(GradeDark.textPrimary)
                 Spacer()
                 Button(action: {
                     withAnimation(.easeInOut(duration: 0.25)) { panelCollapsed = true }
@@ -489,8 +499,8 @@ public struct ColorGradeView: View {
             }
         }
         .frame(height: height)
-        .background(NikonTheme.surfaceCard)
-        .overlay(Rectangle().frame(height: 1).foregroundColor(NikonTheme.borderDim), alignment: .top)
+        .background(GradeDark.surfaceCard)
+        .overlay(Rectangle().frame(height: 1).foregroundColor(GradeDark.borderDim), alignment: .top)
     }
 
     private var toolBar: some View {
@@ -520,10 +530,10 @@ public struct ColorGradeView: View {
                                 Text(item.rawValue)
                                     .font(.system(size: 10, weight: tool == item ? .bold : .medium))
                             }
-                            .foregroundColor(tool == item ? NikonTheme.accentBlue : NikonTheme.textTertiary)
+                            .foregroundColor(tool == item ? NikonTheme.accentBlue : GradeDark.textTertiary)
                             .frame(width: 56)
                             .padding(.vertical, 7)
-                            .background(tool == item ? NikonTheme.accentBlueLight : Color.clear)
+                            .background(tool == item ? GradeDark.accentBlueLight : Color.clear)
                             .cornerRadius(10)
                         }
                     }
@@ -540,8 +550,8 @@ public struct ColorGradeView: View {
             }
         }
         .padding(.vertical, 4)
-        .background(NikonTheme.surfaceCard)
-        .overlay(Rectangle().frame(height: 1).foregroundColor(NikonTheme.borderDim), alignment: .top)
+        .background(GradeDark.surfaceCard)
+        .overlay(Rectangle().frame(height: 1).foregroundColor(GradeDark.borderDim), alignment: .top)
     }
 
     // MARK: 各工具组
@@ -566,7 +576,7 @@ public struct ColorGradeView: View {
             Divider()
             HStack {
                 Text("黑白").font(.system(size: 14, weight: .bold))
-                    .foregroundColor(NikonTheme.textPrimary)
+                    .foregroundColor(GradeDark.textPrimary)
                 Spacer()
                 Toggle("", isOn: recipeBinding(\.bwEnabled))
                     .labelsHidden()
@@ -588,9 +598,9 @@ public struct ColorGradeView: View {
                     Button(action: { hslColor = pair.offset }) {
                         Text(pair.element)
                             .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(hslColor == pair.offset ? .white : NikonTheme.textSecondary)
+                            .foregroundColor(hslColor == pair.offset ? .white : GradeDark.textSecondary)
                             .frame(maxWidth: .infinity).padding(.vertical, 8)
-                            .background(hslColor == pair.offset ? hslDotColor(pair.offset) : NikonTheme.bgSubtle)
+                            .background(hslColor == pair.offset ? hslDotColor(pair.offset) : GradeDark.bgSubtle)
                             .cornerRadius(9)
                     }
                 }
@@ -599,7 +609,7 @@ public struct ColorGradeView: View {
             sliderRow("饱和度", value: hslBinding(1))
             sliderRow("明度", value: hslBinding(2))
             Text("只动选中的颜色范围，交界羽化过渡；肤色在橙色里。")
-                .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
+                .font(.system(size: 12)).foregroundColor(GradeDark.textTertiary)
         }
     }
 
@@ -614,9 +624,9 @@ public struct ColorGradeView: View {
                     Button(action: { curveChannel = pair.offset }) {
                         Text(pair.element)
                             .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(curveChannel == pair.offset ? .white : NikonTheme.textSecondary)
+                            .foregroundColor(curveChannel == pair.offset ? .white : GradeDark.textSecondary)
                             .frame(maxWidth: .infinity).padding(.vertical, 8)
-                            .background(curveChannel == pair.offset ? NikonTheme.accentBlue : NikonTheme.bgSubtle)
+                            .background(curveChannel == pair.offset ? NikonTheme.accentBlue : GradeDark.bgSubtle)
                             .cornerRadius(9)
                     }
                 }
@@ -636,10 +646,10 @@ public struct ColorGradeView: View {
                             onCommit: { pushUndoSnapshot() })
                 .frame(height: 240)
             Text("拖点调曲线，点空白加点，双击点删点。")
-                .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
+                .font(.system(size: 12)).foregroundColor(GradeDark.textTertiary)
             Divider()
             Text("色阶").font(.system(size: 14, weight: .black))
-                .foregroundColor(NikonTheme.textPrimary)
+                .foregroundColor(GradeDark.textPrimary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             sliderRow("输入黑点", keyPath: \.levelsBlack, range: 0...100, format: "%.0f")
             sliderRow("输入白点", keyPath: \.levelsWhite, range: 0...100, format: "%.0f")
@@ -656,9 +666,9 @@ public struct ColorGradeView: View {
                     Button(action: { wheelTarget = pair.offset }) {
                         Text(pair.element)
                             .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(wheelTarget == pair.offset ? .white : NikonTheme.textSecondary)
+                            .foregroundColor(wheelTarget == pair.offset ? .white : GradeDark.textSecondary)
                             .frame(maxWidth: .infinity).padding(.vertical, 8)
-                            .background(wheelTarget == pair.offset ? NikonTheme.accentBlue : NikonTheme.bgSubtle)
+                            .background(wheelTarget == pair.offset ? NikonTheme.accentBlue : GradeDark.bgSubtle)
                             .cornerRadius(9)
                     }
                 }
@@ -677,7 +687,7 @@ public struct ColorGradeView: View {
             .font(.system(size: 13, weight: .bold))
             .foregroundColor(NikonTheme.accentBlue)
             Text("在色轮上拖：方向选颜色，离中心越远染色越重。")
-                .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
+                .font(.system(size: 12)).foregroundColor(GradeDark.textTertiary)
         }
     }
 
@@ -725,13 +735,13 @@ public struct ColorGradeView: View {
                         .font(.system(size: 13, weight: .bold))
                         .foregroundColor(NikonTheme.accentBlue)
                         .frame(maxWidth: .infinity).padding(.vertical, 8)
-                        .background(NikonTheme.accentBlueLight).cornerRadius(9)
+                        .background(GradeDark.accentBlueLight).cornerRadius(9)
                     }
                 }
             }
             if currentRecipe.masks.isEmpty {
                 Text("还没有蒙版。加一个线性渐变压暗天空、径向提亮主体，或用画笔涂抹局部，再拉下面的滑杆只调这一块。")
-                    .font(.system(size: 13)).foregroundColor(NikonTheme.textSecondary)
+                    .font(.system(size: 13)).foregroundColor(GradeDark.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -740,9 +750,9 @@ public struct ColorGradeView: View {
                             Button(action: { selectedMaskID = mask.id }) {
                                 Text(mask.name + (mask.inverted ? " · 反选" : ""))
                                     .font(.system(size: 13, weight: .bold))
-                                    .foregroundColor(selectedMask?.id == mask.id ? .white : NikonTheme.textSecondary)
+                                    .foregroundColor(selectedMask?.id == mask.id ? .white : GradeDark.textSecondary)
                                     .padding(.horizontal, 12).padding(.vertical, 8)
-                                    .background(selectedMask?.id == mask.id ? NikonTheme.accentBlue : NikonTheme.bgSubtle)
+                                    .background(selectedMask?.id == mask.id ? NikonTheme.accentBlue : GradeDark.bgSubtle)
                                     .cornerRadius(9)
                             }
                         }
@@ -777,7 +787,7 @@ public struct ColorGradeView: View {
                          : mask.kind == "linear"
                             ? "拖照片上的两个圆点定渐变范围，拖中间整体移动。"
                             : "拖中心移动，拖右/下圆点改椭圆大小。")
-                        .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
+                        .font(.system(size: 12)).foregroundColor(GradeDark.textTertiary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if mask.kind == "brush" {
                         sliderRow("画笔大小", value: $brushRadius, range: 0.01...0.2,
@@ -787,9 +797,9 @@ public struct ColorGradeView: View {
                                 Button(action: { brushErase = pair.element.1 }) {
                                     Text(pair.element.0)
                                         .font(.system(size: 13, weight: .bold))
-                                        .foregroundColor(brushErase == pair.element.1 ? .white : NikonTheme.textSecondary)
+                                        .foregroundColor(brushErase == pair.element.1 ? .white : GradeDark.textSecondary)
                                         .frame(maxWidth: .infinity).padding(.vertical, 8)
-                                        .background(brushErase == pair.element.1 ? NikonTheme.accentBlue : NikonTheme.bgSubtle)
+                                        .background(brushErase == pair.element.1 ? NikonTheme.accentBlue : GradeDark.bgSubtle)
                                         .cornerRadius(9)
                                 }
                             }
@@ -857,9 +867,9 @@ public struct ColorGradeView: View {
                         Button(action: { applyCropRatio(pair.element.1 == 0 ? nil : pair.element.1) }) {
                             Text(pair.element.0)
                                 .font(.system(size: 13, weight: .bold))
-                                .foregroundColor(NikonTheme.textPrimary)
+                                .foregroundColor(GradeDark.textPrimary)
                                 .padding(.horizontal, 14).padding(.vertical, 8)
-                                .background(NikonTheme.bgSubtle).cornerRadius(9)
+                                .background(GradeDark.bgSubtle).cornerRadius(9)
                         }
                     }
                 }
@@ -877,7 +887,7 @@ public struct ColorGradeView: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundColor(NikonTheme.accentBlue)
                     .frame(maxWidth: .infinity).padding(.vertical, 9)
-                    .background(NikonTheme.accentBlueLight).cornerRadius(9)
+                    .background(GradeDark.accentBlueLight).cornerRadius(9)
                 }
                 Button(action: {
                     pushUndo()
@@ -891,7 +901,7 @@ public struct ColorGradeView: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundColor(NikonTheme.accentBlue)
                     .frame(maxWidth: .infinity).padding(.vertical, 9)
-                    .background(NikonTheme.accentBlueLight).cornerRadius(9)
+                    .background(GradeDark.accentBlueLight).cornerRadius(9)
                 }
                 Button(action: {
                     pushUndo()
@@ -902,7 +912,7 @@ public struct ColorGradeView: View {
                         .font(.system(size: 13, weight: .bold))
                         .foregroundColor(NikonTheme.accentBlue)
                         .frame(maxWidth: .infinity).padding(.vertical, 9)
-                        .background(NikonTheme.accentBlueLight).cornerRadius(9)
+                        .background(GradeDark.accentBlueLight).cornerRadius(9)
                 }
             }
             sliderRow("拉直", value: Binding(
@@ -912,7 +922,7 @@ public struct ColorGradeView: View {
                     mutateRecipe { $0.crop.straighten = v }
                 }), range: -45...45, format: "%+.1f°")
             Text("拖裁剪框四角改大小，拖框内移动；比例按钮居中套框后再微调。裁剪非破坏性，导出才真正切。")
-                .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
+                .font(.system(size: 12)).foregroundColor(GradeDark.textTertiary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -932,7 +942,7 @@ public struct ColorGradeView: View {
             sliderRow("颗粒", keyPath: \.grain, range: 0...100, format: "%.0f")
             Divider()
             Text("渐变映射").font(.system(size: 14, weight: .black))
-                .foregroundColor(NikonTheme.textPrimary)
+                .foregroundColor(GradeDark.textPrimary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 8) {
                 ForEach(Array(["关", "暖双色调", "冷双色调", "胶片青橙"].enumerated()), id: \.offset) { pair in
@@ -942,9 +952,9 @@ public struct ColorGradeView: View {
                     }) {
                         Text(pair.element)
                             .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(currentRecipe.gradientIndex == pair.offset ? .white : NikonTheme.textSecondary)
+                            .foregroundColor(currentRecipe.gradientIndex == pair.offset ? .white : GradeDark.textSecondary)
                             .frame(maxWidth: .infinity).padding(.vertical, 8)
-                            .background(currentRecipe.gradientIndex == pair.offset ? NikonTheme.accentBlue : NikonTheme.bgSubtle)
+                            .background(currentRecipe.gradientIndex == pair.offset ? NikonTheme.accentBlue : GradeDark.bgSubtle)
                             .cornerRadius(9)
                     }
                 }
@@ -964,9 +974,9 @@ public struct ColorGradeView: View {
                 }) {
                     Text("无 LUT")
                         .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(!currentRecipe.hasLUT ? .white : NikonTheme.textSecondary)
+                        .foregroundColor(!currentRecipe.hasLUT ? .white : GradeDark.textSecondary)
                         .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(!currentRecipe.hasLUT ? NikonTheme.accentBlue : NikonTheme.bgSubtle)
+                        .background(!currentRecipe.hasLUT ? NikonTheme.accentBlue : GradeDark.bgSubtle)
                         .cornerRadius(9)
                 }
                 Button(action: { importCube() }) {
@@ -977,14 +987,14 @@ public struct ColorGradeView: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundColor(NikonTheme.accentBlue)
                     .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(NikonTheme.accentBlueLight).cornerRadius(9)
+                    .background(GradeDark.accentBlueLight).cornerRadius(9)
                 }
                 Spacer()
             }
             if let custom = currentRecipe.lutCustomFile {
                 Text("当前自带 LUT：\(custom)")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(NikonTheme.textSecondary)
+                    .foregroundColor(GradeDark.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
@@ -998,10 +1008,10 @@ public struct ColorGradeView: View {
                     }) {
                         Text(preset.zh)
                             .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(currentRecipe.lutPresetID == preset.id ? .white : NikonTheme.textPrimary)
+                            .foregroundColor(currentRecipe.lutPresetID == preset.id ? .white : GradeDark.textPrimary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 12).padding(.vertical, 10)
-                            .background(currentRecipe.lutPresetID == preset.id ? NikonTheme.accentBlue : NikonTheme.bgSubtle)
+                            .background(currentRecipe.lutPresetID == preset.id ? NikonTheme.accentBlue : GradeDark.bgSubtle)
                             .cornerRadius(10)
                     }
                 }
@@ -1017,8 +1027,10 @@ public struct ColorGradeView: View {
             HStack(spacing: 8) {
                 TextField("预设名字", text: $newPresetName)
                     .font(.system(size: 14))
+                    .foregroundColor(GradeDark.textPrimary)
+                    .colorScheme(.dark)
                     .padding(.horizontal, 12).padding(.vertical, 10)
-                    .background(NikonTheme.bgSubtle).cornerRadius(10)
+                    .background(GradeDark.bgSubtle).cornerRadius(10)
                 Button("存当前配方") { savePreset() }
                     .font(.system(size: 14, weight: .bold))
                     .foregroundColor(.white)
@@ -1027,7 +1039,7 @@ public struct ColorGradeView: View {
             }
             if presets.isEmpty {
                 Text("还没有自存预设。调好一张，存下来就能一键套到其他照片。")
-                    .font(.system(size: 13)).foregroundColor(NikonTheme.textSecondary)
+                    .font(.system(size: 13)).foregroundColor(GradeDark.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             ForEach(presets) { preset in
@@ -1038,10 +1050,10 @@ public struct ColorGradeView: View {
                     }) {
                         Text(preset.name)
                             .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(NikonTheme.textPrimary)
+                            .foregroundColor(GradeDark.textPrimary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 12).padding(.vertical, 11)
-                            .background(NikonTheme.bgSubtle).cornerRadius(10)
+                            .background(GradeDark.bgSubtle).cornerRadius(10)
                     }
                     Button(action: { deletePreset(preset) }) {
                         Image(systemName: "trash")
@@ -1060,12 +1072,12 @@ public struct ColorGradeView: View {
                 .font(.system(size: 14, weight: .bold))
                 .foregroundColor(.white)
                 .frame(maxWidth: .infinity).padding(.vertical, 12)
-                .background(photos.count > 1 ? NikonTheme.accentBlue : NikonTheme.textTertiary.opacity(0.5))
+                .background(photos.count > 1 ? NikonTheme.accentBlue : GradeDark.textTertiary.opacity(0.5))
                 .cornerRadius(11)
             }
             .disabled(photos.count <= 1)
             Text("导出在右上角；多张时照片条右侧有「全部导出」。原图不动，导出存相册副本并保留拍摄参数。")
-                .font(.system(size: 12)).foregroundColor(NikonTheme.textTertiary)
+                .font(.system(size: 12)).foregroundColor(GradeDark.textTertiary)
         }
     }
 
@@ -1095,15 +1107,15 @@ public struct ColorGradeView: View {
         HStack(spacing: 10) {
             Text(title)
                 .font(.system(size: 14, weight: .bold))
-                .foregroundColor(NikonTheme.textPrimary)
+                .foregroundColor(GradeDark.textPrimary)
                 .frame(width: 62, alignment: .leading)
-            Slider(value: value, in: range, onEditingChanged: { editing in
-                if editing { dragStartRecipe = currentRecipe } else { pushUndoSnapshot() }
-            })
-            .accentColor(NikonTheme.accentBlue)
+            CenterZeroSlider(value: value, range: range, zero: resetValue,
+                             onEditingChanged: { editing in
+                                 if editing { dragStartRecipe = currentRecipe } else { pushUndoSnapshot() }
+                             })
             Text(String(format: format, value.wrappedValue))
                 .font(.system(size: 15, weight: .bold, design: .monospaced))
-                .foregroundColor(NikonTheme.textPrimary)
+                .foregroundColor(GradeDark.textPrimary)
                 .frame(width: 72, alignment: .trailing)
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
@@ -1455,6 +1467,60 @@ public struct ColorGradeView: View {
 private struct GradeMessage: Identifiable {
     let text: String
     var id: String { text }
+}
+
+// MARK: - 中心零点滑杆（v1.0.59：0 值无填充，正值中心向右、负值中心向左）
+
+private struct CenterZeroSlider: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let zero: Double
+    let onEditingChanged: (Bool) -> Void
+    @State private var dragging = false
+
+    private func fraction(_ v: Double) -> CGFloat {
+        let span = range.upperBound - range.lowerBound
+        guard span > 0 else { return 0 }
+        return CGFloat(min(max((v - range.lowerBound) / span, 0), 1))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let thumbX = fraction(value) * w
+            let zeroX = fraction(zero) * w
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.22)).frame(height: 4)
+                Capsule().fill(NikonTheme.accentBlue)
+                    .frame(width: abs(thumbX - zeroX), height: 4)
+                    .offset(x: min(thumbX, zeroX))
+                Rectangle().fill(Color.white.opacity(0.55))
+                    .frame(width: 2, height: 12)
+                    .offset(x: zeroX - 1)
+                Circle().fill(Color.white)
+                    .frame(width: 22, height: 22)
+                    .shadow(color: .black.opacity(0.4), radius: 2)
+                    .offset(x: thumbX - 11)
+            }
+            .frame(height: 28)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { g in
+                    if !dragging { dragging = true; onEditingChanged(true) }
+                    let f = min(max(g.location.x / max(w, 1), 0), 1)
+                    var v = range.lowerBound + Double(f) * (range.upperBound - range.lowerBound)
+                    // 靠近零点吸附，方便归零
+                    let snap = (range.upperBound - range.lowerBound) * 0.012
+                    if abs(v - zero) < snap { v = zero }
+                    value = v
+                }
+                .onEnded { _ in
+                    dragging = false
+                    onEditingChanged(false)
+                })
+        }
+        .frame(height: 28)
+    }
 }
 
 // MARK: - 直方图
