@@ -157,7 +157,7 @@ public struct ColorGradeView: View {
                         photoArea
                         if photos.count > 1 { photoStrip }
                         if !panelCollapsed {
-                            toolPanel(height: geo.size.height * 0.35)
+                            toolPanel(height: geo.size.height * 0.32)
                         }
                         toolBar
                     }

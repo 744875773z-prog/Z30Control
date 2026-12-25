@@ -54,8 +54,10 @@ check("clampedOffset 不越界", ok_clamp)
 
 # ---- 静态断言 ----
 canvas = (ROOT / "Z30Control/Views/Grade/GradePhotoCanvas.swift").read_text()
-check("纯函数 GradeFitMath 存在", "enum GradeFitMath" in canvas
-      and "static func fitScale" in canvas and "static func clampedOffset" in canvas)
+logic = (ROOT / "Z30Control/Views/Grade/GradeZoomLogic.swift").read_text()
+check("纯函数 GradeFitMath 存在（GradeZoomLogic 纯逻辑文件）", "enum GradeFitMath" in logic
+      and "static func fitScale" in logic and "static func clampedOffset" in logic
+      and "GradeFitMath." in canvas)
 check("唯一强制 fit 入口 forceFit 同步写 zoom/minZoom/offset",
       "func forceFit()" in canvas and "scroll.minimumZoomScale = fit" in canvas
       and "scroll.zoomScale = fit" in canvas
@@ -75,10 +77,10 @@ check("旧布尔切换/猜 fit 已删",
 
 plist = plistlib.loads((ROOT / "Z30Control/Info.plist").read_bytes())
 yml = (ROOT / "project.yml").read_text()
-check("版本 1.0.61/62", plist["CFBundleShortVersionString"] == "1.0.61"
-      and plist["CFBundleVersion"] == "62")
-check("project.yml 一致", "MARKETING_VERSION: 1.0.61" in yml
-      and "CURRENT_PROJECT_VERSION: 62" in yml)
+check("版本 1.0.62/62", plist["CFBundleShortVersionString"] == "1.0.62"
+      and plist["CFBundleVersion"] == "63")
+check("project.yml 一致", "MARKETING_VERSION: 1.0.62" in yml
+      and "CURRENT_PROJECT_VERSION: 63" in yml)
 
 print(f"\n{len(fails)} failures")
 sys.exit(1 if fails else 0)

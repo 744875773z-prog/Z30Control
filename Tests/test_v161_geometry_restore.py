@@ -1,4 +1,4 @@
-"""v1.0.61: 几何参数永不静默恢复 + 重置清记录 + 裁剪预览全图。
+"""v1.0.62: 几何参数永不静默恢复 + 重置清记录 + 裁剪预览全图。
 
 根因：GradeRecipe 含 crop（裁剪框/拉直/旋转/翻转），v1.0.57 按文件名
 自动恢复把整包配方存取，之前测试的拉直 -45°+小裁剪框被恢复，
@@ -53,10 +53,10 @@ check("裁剪工具预览零 rect 全图",
 
 plist = plistlib.loads((ROOT / "Z30Control/Info.plist").read_bytes())
 yml = (ROOT / "project.yml").read_text()
-check("版本 1.0.61/62", plist["CFBundleShortVersionString"] == "1.0.61"
-      and plist["CFBundleVersion"] == "62")
-check("project.yml 一致", "MARKETING_VERSION: 1.0.61" in yml
-      and "CURRENT_PROJECT_VERSION: 62" in yml)
+check("版本 1.0.62/62", plist["CFBundleShortVersionString"] == "1.0.62"
+      and plist["CFBundleVersion"] == "63")
+check("project.yml 一致", "MARKETING_VERSION: 1.0.62" in yml
+      and "CURRENT_PROJECT_VERSION: 63" in yml)
 
 print(f"\n{len(fails)} failures")
 sys.exit(1 if fails else 0)
