@@ -21,7 +21,8 @@ targets:
         script: |
           set -e
           echo "=== GradeZoomLogic 逻辑验证 ==="
-          env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET -u MACOSX_DEPLOYMENT_TARGET xcrun --sdk macosx swiftc -O -o "$DERIVED_FILE_DIR/grade_logic_tests" \
+          mkdir -p "$DERIVED_FILE_DIR"
+          env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET -u MACOSX_DEPLOYMENT_TARGET -u ARCHS -u VALID_ARCHS -u CURRENT_ARCH xcrun --sdk macosx swiftc -O -target arm64-apple-macosx13.0 -o "$DERIVED_FILE_DIR/grade_logic_tests" \
             "$SRCROOT/Z30Control/Views/Grade/GradeZoomLogic.swift" \
             "$SRCROOT/Tests/logic/main.swift"
           "$DERIVED_FILE_DIR/grade_logic_tests"
