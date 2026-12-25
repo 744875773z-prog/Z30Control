@@ -158,6 +158,16 @@ public struct GradeRecipe: Codable, Equatable {
 
     public init() {}
 
+    /// 去掉几何参数（裁剪框/拉直/旋转/翻转）的副本。
+    /// v1.0.61：按文件名自动恢复配方时几何永不静默恢复——之前测试留下的
+    /// 拉直 -45°+小裁剪框被恢复后，用户导入照片就倾斜/只剩局部，
+    /// 以为导入坏了。进图一律几何归零，只恢复调色参数。
+    public func withoutGeometry() -> GradeRecipe {
+        var copy = self
+        copy.crop = CropSettings()
+        return copy
+    }
+
     private enum CodingKeys: String, CodingKey {
         case exposure, contrast, highlights, shadows, whites, blacks
         case temperatureK, tint, vibrance, saturation, hsl
@@ -355,19 +365,20 @@ public final class ColorGradeEngine {
     // MARK: 渲染（预览/导出同一管线）
 
     public func render(source: Source, recipe: GradeRecipe, maxDimension: CGFloat?,
-                       forExport: Bool = false) -> UIImage? {
+                       forExport: Bool = false, cropPreview: Bool = false) -> UIImage? {
         guard let cg = renderCGImage(source: source, recipe: recipe,
-                                     maxDimension: maxDimension, forExport: forExport) else { return nil }
+                                     maxDimension: maxDimension, forExport: forExport,
+                                     cropPreview: cropPreview) else { return nil }
         return UIImage(cgImage: cg)
     }
 
     public func renderCGImage(source: Source, recipe: GradeRecipe, maxDimension: CGFloat?,
-                              forExport: Bool = false) -> CGImage? {
+                              forExport: Bool = false, cropPreview: Bool = false) -> CGImage? {
         guard let (base, rawAdjusted) = baseImage(source: source, recipe: recipe, maxDimension: maxDimension) else {
             return nil
         }
         // 0) 裁剪/旋转/翻转/拉直（非破坏性，调色之前）
-        let cropped = applyCrop(base, crop: recipe.crop)
+        let cropped = applyCrop(base, crop: recipe.crop, inscribeStraighten: !cropPreview)
         var ci = cropped
         let extent = cropped.extent
         // 1) 逐点 cube
@@ -468,7 +479,7 @@ public final class ColorGradeEngine {
     // MARK: 裁剪 / 局部蒙版
 
     /// 翻转 -> 90° 旋转 -> 拉直 -> 按归一化 rect 裁剪，输出原点归一。
-    private func applyCrop(_ image: CIImage, crop: CropSettings) -> CIImage {
+    private func applyCrop(_ image: CIImage, crop: CropSettings, inscribeStraighten: Bool = true) -> CIImage {
         if crop.isIdentity { return image }
         var ci = image
         if crop.flipH {
@@ -497,9 +508,13 @@ public final class ColorGradeEngine {
                 (origW * cosA + origH * sinA) / max(1, origW),
                 (origW * sinA + origH * cosA) / max(1, origH)
             )
+            // v1.0.61：裁剪工具预览不做内接放大（-45° 时放大数倍只剩天空局部），
+            // 改缩小到旋转后整图落回原框，全图可见、框按全图坐标画；
+            // 离开裁剪/导出仍走内接裁剪去黑边。
+            let straightenScale = inscribeStraighten ? inscribeScale : 1 / inscribeScale
             let t = CGAffineTransform(translationX: c.x, y: c.y)
                 .rotated(by: CGFloat(angle))
-                .scaledBy(x: CGFloat(inscribeScale), y: CGFloat(inscribeScale))
+                .scaledBy(x: CGFloat(straightenScale), y: CGFloat(straightenScale))
                 .translatedBy(x: -c.x, y: -c.y)
             let origRect = ci.extent
             ci = ci.transformed(by: t).cropped(to: origRect)
@@ -756,7 +771,8 @@ public final class ColorGradeEngine {
         let key = filename.lowercased()
         guard !key.isEmpty else { return }
         var map = (UserDefaults.standard.dictionary(forKey: Self.savedRecipesKey) as? [String: Data]) ?? [:]
-        if let encoded = try? JSONEncoder().encode(recipe) {
+        // 存盘即剥几何，记录里不留裁剪/拉直/旋转/翻转
+        if let encoded = try? JSONEncoder().encode(recipe.withoutGeometry()) {
             map[key] = encoded
             // 最多记忆最近 100 张，防止 UserDefaults 膨胀
             if map.count > 100, let dropKey = map.keys.first {
@@ -771,7 +787,18 @@ public final class ColorGradeEngine {
         guard !key.isEmpty,
               let map = UserDefaults.standard.dictionary(forKey: Self.savedRecipesKey) as? [String: Data],
               let data = map[key] else { return nil }
-        return try? JSONDecoder().decode(GradeRecipe.self, from: data)
+        // 旧记录可能带几何（v1.0.60 前整包存），读出时再剥一次
+        return (try? JSONDecoder().decode(GradeRecipe.self, from: data))?.withoutGeometry()
+    }
+
+    /// 清掉某张图的自动恢复记录（顶栏重置时调用，避免重进又恢复）。
+    public func clearSavedRecipe(for filename: String) {
+        let key = filename.lowercased()
+        guard !key.isEmpty,
+              var map = UserDefaults.standard.dictionary(forKey: Self.savedRecipesKey) as? [String: Data],
+              map[key] != nil else { return }
+        map.removeValue(forKey: key)
+        UserDefaults.standard.set(map, forKey: Self.savedRecipesKey)
     }
 
     // MARK: 直方图

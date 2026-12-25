@@ -213,7 +213,15 @@ public struct ColorGradeView: View {
                 headerButton(icon: "arrow.uturn.backward", enabled: !undoStack.isEmpty) { undo() }
                 headerButton(icon: "arrow.uturn.forward", enabled: !redoStack.isEmpty) { redo() }
                 headerButton(icon: "arrow.counterclockwise", enabled: true) {
-                    pushUndo(); mutateRecipe { $0 = GradeRecipe() }
+                    // v1.0.61：一键清全部配方（含几何）+ 清自动恢复记录 + 回全图，
+                    // 否则重进这张图旧配方又被恢复回来
+                    pushUndo()
+                    if let idx = selectedIndex {
+                        ColorGradeEngine.shared.clearSavedRecipe(for: photos[idx].filename)
+                    }
+                    originalPreview = nil
+                    mutateRecipe { $0 = GradeRecipe() }
+                    resetZoomToken += 1
                 }
                 // 按住看原图（LR 对比），松手恢复
                 Image(systemName: "eye")
@@ -1284,14 +1292,15 @@ public struct ColorGradeView: View {
         // 放大看细节时渲染更高清（真实像素，不是拉伸模糊）
         let maxDim = hiResPreview ? previewMaxDimension * 2 : previewMaxDimension
         let needOriginal = originalPreview == nil
+        let inCropTool = tool == .crop
         // v1.0.56 性能：串行渲染队列 + 过期帧开工前跳过（通过线程安全 tokenBox，
         // 避免后台队列 DispatchQueue.main.sync 回主线程等待）。
         Self.renderQueue.async {
             if tokenBox.get() != token { return }
             guard let source = photo.makeSource() else { return }
-            let rendered = ColorGradeEngine.shared.render(source: source, recipe: recipe, maxDimension: maxDim)
+            let rendered = ColorGradeEngine.shared.render(source: source, recipe: recipe, maxDimension: maxDim, cropPreview: inCropTool)
             let original = needOriginal
-                ? ColorGradeEngine.shared.render(source: source, recipe: originalRecipe, maxDimension: maxDim)
+                ? ColorGradeEngine.shared.render(source: source, recipe: originalRecipe, maxDimension: maxDim, cropPreview: inCropTool)
                 : nil
             let hist = rendered.map { ColorGradeEngine.shared.histogram(of: $0) }
             DispatchQueue.main.async {

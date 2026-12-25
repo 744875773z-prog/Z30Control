@@ -9,8 +9,8 @@ fails=[]
 def check(name, cond):
     print(("PASS " if cond else "FAIL ")+name)
     if not cond: fails.append(name)
-check("版本 1.0.60/61", plist["CFBundleShortVersionString"]=="1.0.60" and plist["CFBundleVersion"]=="61")
-check("project.yml 一致", "MARKETING_VERSION: 1.0.60" in yml and "CURRENT_PROJECT_VERSION: 61" in yml)
+check("版本 1.0.61/62", plist["CFBundleShortVersionString"]=="1.0.61" and plist["CFBundleVersion"]=="62")
+check("project.yml 一致", "MARKETING_VERSION: 1.0.61" in yml and "CURRENT_PROJECT_VERSION: 62" in yml)
 check("LR流式布局无浮盖", "GeometryReader { geo in" in view and "toolPanel(height: geo.size.height * 0.35)" in view
       and "面板浮在上下" not in view and "330" not in view)
 check("工具条顺序裁剪打头调节", view.index('case crop = "裁剪"') < view.index('case basic = "调节"')

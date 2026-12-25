@@ -75,10 +75,10 @@ check("旧布尔切换/猜 fit 已删",
 
 plist = plistlib.loads((ROOT / "Z30Control/Info.plist").read_bytes())
 yml = (ROOT / "project.yml").read_text()
-check("版本 1.0.60/61", plist["CFBundleShortVersionString"] == "1.0.60"
-      and plist["CFBundleVersion"] == "61")
-check("project.yml 一致", "MARKETING_VERSION: 1.0.60" in yml
-      and "CURRENT_PROJECT_VERSION: 61" in yml)
+check("版本 1.0.61/62", plist["CFBundleShortVersionString"] == "1.0.61"
+      and plist["CFBundleVersion"] == "62")
+check("project.yml 一致", "MARKETING_VERSION: 1.0.61" in yml
+      and "CURRENT_PROJECT_VERSION: 62" in yml)
 
 print(f"\n{len(fails)} failures")
 sys.exit(1 if fails else 0)

@@ -11,8 +11,8 @@ def check(name, cond):
     print(("PASS " if cond else "FAIL ")+name)
     if not cond: fails.append(name)
 
-check("版本 1.0.60/61", plist["CFBundleShortVersionString"]=="1.0.60" and plist["CFBundleVersion"]=="61")
-check("project.yml 一致", "MARKETING_VERSION: 1.0.60" in yml and "CURRENT_PROJECT_VERSION: 61" in yml)
+check("版本 1.0.61/62", plist["CFBundleShortVersionString"]=="1.0.61" and plist["CFBundleVersion"]=="62")
+check("project.yml 一致", "MARKETING_VERSION: 1.0.61" in yml and "CURRENT_PROJECT_VERSION: 62" in yml)
 # 1 顶栏无标题/版本号，导出不换行
 header = view.split("private var headerBar")[1].split("private func headerButton")[0]
 check("顶栏无调色标题", 'Text("调色")' not in header)

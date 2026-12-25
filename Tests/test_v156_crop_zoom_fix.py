@@ -9,8 +9,8 @@ fails=[]
 def check(name, cond):
     print(("PASS " if cond else "FAIL ")+name)
     if not cond: fails.append(name)
-check("版本 1.0.60/61", plist["CFBundleShortVersionString"]=="1.0.60" and plist["CFBundleVersion"]=="61")
-check("project.yml 一致", "MARKETING_VERSION: 1.0.60" in yml and "CURRENT_PROJECT_VERSION: 61" in yml)
+check("版本 1.0.61/62", plist["CFBundleShortVersionString"]=="1.0.61" and plist["CFBundleVersion"]=="62")
+check("project.yml 一致", "MARKETING_VERSION: 1.0.61" in yml and "CURRENT_PROJECT_VERSION: 62" in yml)
 check("适应状态换图重新适应", "fitLocked" in canvas)
 check("进出编辑保存恢复缩放", "handleOverlayTransition" in canvas and "savedZoomRatio" in canvas)
 check("编辑中强制适应", "wasEditing" in canvas)
