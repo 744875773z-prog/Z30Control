@@ -8,6 +8,7 @@
 //
 
 import Foundation
+import CoreGraphics
 
 struct GradeInset: Equatable {
     var top: CGFloat = 0
